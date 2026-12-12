@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
-	"github.com/hequan2017/new-ops/server/global"
+	"gorm.io/gorm"
+
 	"github.com/hequan2017/new-ops/server/plugin/aiops/model"
 	k8sSvc "github.com/hequan2017/new-ops/server/plugin/k8s/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 诊断 prompt 模板：system 定位角色与输出口径，user 为采集快照
@@ -53,9 +56,10 @@ func buildPodPrompt(detail *k8sSvc.PodDetail, logs map[string]string) string {
 
 // DiagnosePod 诊断一个 Pod：采集 → prompt → LLM → 留档
 func (s *AiopsServiceStruct) DiagnosePod(ctx context.Context, clusterID uint, cluster, namespace, pod string) (*model.AiopsDiagnosis, error) {
-	detail, err := k8sSvc.Service.K8sClusterService.GetPodDetail(clusterID, namespace, pod)
+	collector := s.pods()
+	detail, err := collector.GetPodDetail(clusterID, namespace, pod)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]Pod 采集失败: %w", ErrCodeDiagnosisFailed, err)
+		return nil, errx.Wrap(ErrCodeDiagnosisFailed, "Pod 采集失败", err)
 	}
 	// 并发拉取各容器日志（sidecar 多容器串行 RTT 累加拖长诊断总时长），失败写入标注
 	// 进快照（原静默丢弃，LLM 无法区分"没有日志"与"采集失败"）
@@ -67,7 +71,7 @@ func (s *AiopsServiceStruct) DiagnosePod(ctx context.Context, clusterID uint, cl
 			wg.Add(1)
 			go func(c k8sSvc.PodContainerInfo) { //nolint — 按容器名并发
 				defer wg.Done()
-				l, lerr := k8sSvc.Service.K8sClusterService.GetPodLogs(clusterID, namespace, pod, c.Name, diagLogTailLines)
+				l, lerr := collector.GetPodLogs(clusterID, namespace, pod, c.Name, diagLogTailLines)
 				mu.Lock()
 				defer mu.Unlock()
 				if lerr != nil {
@@ -89,30 +93,29 @@ func (s *AiopsServiceStruct) DiagnosePod(ctx context.Context, clusterID uint, cl
 		ClusterID: clusterID, Cluster: cluster, Namespace: namespace, Pod: pod,
 		Snapshot: snapshot, Analysis: analysis, Provider: providerName, Model: modelName,
 	}
-	if err := global.GVA_DB.Create(rec).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateDiagnosis(s.dbh(), rec); err != nil {
+		return nil, errx.Wrap(ErrCodeDiagnosisFailed, "诊断记录留档失败", err)
 	}
 	return rec, nil
 }
 
 // GetDiagnosisList 诊断历史（快照大字段列表不回传）
 func (s *AiopsServiceStruct) GetDiagnosisList(page, pageSize int) ([]model.AiopsDiagnosis, int64, error) {
-	var list []model.AiopsDiagnosis
-	var total int64
-	db := global.GVA_DB.Model(&model.AiopsDiagnosis{})
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.DiagnosisList(s.dbh(), page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeDiagnosisFailed, "查询诊断历史失败", err)
 	}
-	err := db.Select("id, created_at, updated_at, cluster_id, cluster, namespace, pod, analysis, provider, model").
-		Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // GetDiagnosis 诊断详情（含快照与结论）
 func (s *AiopsServiceStruct) GetDiagnosis(id uint) (*model.AiopsDiagnosis, error) {
-	var rec model.AiopsDiagnosis
-	if err := global.GVA_DB.First(&rec, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]诊断记录不存在", ErrCodeDiagnosisNotFound)
+	rec, err := s.repo.FindDiagnosis(s.dbh(), id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errx.New(ErrCodeDiagnosisNotFound, "诊断记录不存在")
+		}
+		return nil, errx.Wrap(ErrCodeDiagnosisNotFound, "查询诊断记录失败", err)
 	}
-	return &rec, nil
+	return rec, nil
 }

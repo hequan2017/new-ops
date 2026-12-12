@@ -1,6 +1,5 @@
-// Package service aiops：LLM 网关（统一 OpenAI 兼容调用、密钥密文管理）与 Pod 诊断
+// Package service aiops：LLM 网关（统一 OpenAI 兼容调用、密钥密文管理）
 // 网关只认 chat/completions 协议；供应商密钥复用 asset/crypto AES-GCM 加密落库、解密即用即弃。
-// 诊断 = k8s 采集（Pod 详情+事件+日志尾部）→ 固定 prompt 模板 → 网关 → 结论留档。
 package service
 
 import (
@@ -18,38 +17,26 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/aiops/model"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
-
-// 错误码（aiops 段 2010-2015，agent 已占 2001-2004）
-const (
-	ErrCodeProviderNotFound  = 2010
-	ErrCodeProviderInvalid   = 2011
-	ErrCodeLLMCallFailed     = 2012
-	ErrCodeDiagnosisFailed   = 2013
-	ErrCodeDiagnosisNotFound = 2014
-	ErrCodeProviderNameDup   = 2015
-)
-
-var AiopsService = new(AiopsServiceStruct)
-
-type AiopsServiceStruct struct{}
 
 // ---------- 供应商管理 ----------
 
 // GetProviders 供应商列表（密钥永不回显）
 func (s *AiopsServiceStruct) GetProviders() ([]model.AiopsLlmProvider, error) {
-	var list []model.AiopsLlmProvider
-	err := global.GVA_DB.Order("is_default desc, id").Find(&list).Error
-	return list, err
+	list, err := s.repo.ProviderList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeProviderStore, "查询供应商失败", err)
+	}
+	return list, nil
 }
 
 // SaveProvider 新建/更新供应商（密钥留空表示不改；isDefault=true 时清其它默认）
 func (s *AiopsServiceStruct) SaveProvider(p *model.AiopsLlmProvider) error {
 	if p == nil || p.Name == "" || p.BaseUrl == "" || p.Model == "" {
-		return fmt.Errorf("[%d]名称/地址/模型不能为空", ErrCodeProviderInvalid)
+		return errx.New(ErrCodeProviderInvalid, "名称/地址/模型不能为空")
 	}
 	if err := validateLLMBaseURL(p.BaseUrl); err != nil {
 		return err
@@ -57,8 +44,21 @@ func (s *AiopsServiceStruct) SaveProvider(p *model.AiopsLlmProvider) error {
 	if p.TimeoutSec <= 0 || p.TimeoutSec > 600 {
 		p.TimeoutSec = 60
 	}
+	db := s.dbh()
+	// 重名校验先于一切写库，且新建与更新同口径：原新建路径在清默认标记之后才查重名——
+	// 重名保存失败却已清空既有默认标记，库内不再有默认供应商；原更新路径完全不查重名，
+	// 撞库唯一索引时裸露 Duplicate entry 原文
+	dup, err := s.repo.ProviderCountByNameExcept(db, p.Name, p.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeProviderStore, "查询供应商失败", err)
+	}
+	if dup > 0 {
+		return errx.New(ErrCodeProviderNameDup, "供应商名称已存在")
+	}
 	if p.IsDefault {
-		global.GVA_DB.Model(&model.AiopsLlmProvider{}).Where("is_default = ?", true).Update("is_default", false)
+		if err := s.repo.ClearDefault(db); err != nil {
+			return errx.Wrap(ErrCodeProviderStore, "清除默认供应商失败", err)
+		}
 	}
 	if p.ID > 0 {
 		updates := map[string]any{
@@ -68,62 +68,62 @@ func (s *AiopsServiceStruct) SaveProvider(p *model.AiopsLlmProvider) error {
 		if p.ApiKeyEnc != "" {
 			enc, err := crypto.Encrypt(p.ApiKeyEnc)
 			if err != nil {
-				return fmt.Errorf("密钥加密失败: %w", err)
+				return errx.Wrap(ErrCodeProviderStore, "密钥加密失败", err)
 			}
 			updates["api_key_enc"] = enc
 		}
-		return global.GVA_DB.Model(&model.AiopsLlmProvider{}).Where("id = ?", p.ID).Updates(updates).Error
-	}
-	var count int64
-	global.GVA_DB.Model(&model.AiopsLlmProvider{}).Where("name = ?", p.Name).Count(&count)
-	if count > 0 {
-		return fmt.Errorf("[%d]供应商名称已存在", ErrCodeProviderNameDup)
+		if err := s.repo.UpdateProviderColumns(db, p.ID, updates); err != nil {
+			return errx.Wrap(ErrCodeProviderStore, "更新供应商失败", err)
+		}
+		return nil
 	}
 	if p.ApiKeyEnc != "" {
 		enc, err := crypto.Encrypt(p.ApiKeyEnc)
 		if err != nil {
-			return fmt.Errorf("密钥加密失败: %w", err)
+			return errx.Wrap(ErrCodeProviderStore, "密钥加密失败", err)
 		}
 		p.ApiKeyEnc = enc
 	}
 	// 首个供应商自动设为默认
 	if !p.IsDefault {
-		var total int64
-		global.GVA_DB.Model(&model.AiopsLlmProvider{}).Count(&total)
+		total, err := s.repo.ProviderCount(db)
+		if err != nil {
+			return errx.Wrap(ErrCodeProviderStore, "查询供应商失败", err)
+		}
 		p.IsDefault = total == 0
 	}
-	return global.GVA_DB.Create(p).Error
+	if err := s.repo.CreateProvider(db, p); err != nil {
+		return errx.Wrap(ErrCodeProviderStore, "创建供应商失败", err)
+	}
+	return nil
 }
 
 // DeleteProvider 删除供应商
 func (s *AiopsServiceStruct) DeleteProvider(id uint) error {
-	return global.GVA_DB.Delete(&model.AiopsLlmProvider{}, id).Error
+	if err := s.repo.DeleteProvider(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeProviderStore, "删除供应商失败", err)
+	}
+	return nil
 }
 
 // resolveProvider 解析供应商（id=0 取默认；密文解密即用即弃）
 func (s *AiopsServiceStruct) resolveProvider(id uint) (*model.AiopsLlmProvider, string, error) {
-	var p model.AiopsLlmProvider
-	q := global.GVA_DB
-	if id > 0 {
-		q = q.Where("id = ?", id)
-	} else {
-		q = q.Where("is_default = ?", true)
-	}
-	if err := q.First(&p).Error; err != nil {
+	p, err := s.repo.FindProvider(s.dbh(), id)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", fmt.Errorf("[%d]未找到 LLM 供应商配置，请先在 AI 运维页登记", ErrCodeProviderNotFound)
+			return nil, "", errx.New(ErrCodeProviderNotFound, "未找到 LLM 供应商配置，请先在 AI 运维页登记")
 		}
-		return nil, "", err
+		return nil, "", errx.Wrap(ErrCodeProviderStore, "查询供应商失败", err)
 	}
 	key := ""
 	if p.ApiKeyEnc != "" {
 		plain, err := crypto.Decrypt(p.ApiKeyEnc)
 		if err != nil {
-			return nil, "", fmt.Errorf("密钥解密失败: %w", err)
+			return nil, "", errx.Wrap(ErrCodeProviderStore, "密钥解密失败", err)
 		}
 		key = plain
 	}
-	return &p, key, nil
+	return p, key, nil
 }
 
 // ---------- LLM 调用 ----------
@@ -160,19 +160,19 @@ var llmHTTPClient = &http.Client{}
 func validateLLMBaseURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("[%d]地址解析失败: %v", ErrCodeProviderInvalid, err)
+		return errx.Wrap(ErrCodeProviderInvalid, "地址解析失败", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("[%d]地址必须为 http(s):// 开头", ErrCodeProviderInvalid)
+		return errx.New(ErrCodeProviderInvalid, "地址必须为 http(s):// 开头")
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("[%d]地址缺少主机名", ErrCodeProviderInvalid)
+		return errx.New(ErrCodeProviderInvalid, "地址缺少主机名")
 	}
 	if u.User != nil {
-		return fmt.Errorf("[%d]地址不应携带 userinfo", ErrCodeProviderInvalid)
+		return errx.New(ErrCodeProviderInvalid, "地址不应携带 userinfo")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("[%d]地址不应包含查询串或锚点", ErrCodeProviderInvalid)
+		return errx.New(ErrCodeProviderInvalid, "地址不应包含查询串或锚点")
 	}
 	return nil
 }
@@ -215,23 +215,24 @@ func (s *AiopsServiceStruct) Chat(ctx context.Context, providerID uint, system, 
 	req = req.WithContext(tctx)
 	resp, err := llmHTTPClient.Do(req)
 	if err != nil {
-		return "", p.Name, p.Model, fmt.Errorf("[%d]LLM 调用失败: %w", ErrCodeLLMCallFailed, err)
+		return "", p.Name, p.Model, errx.Wrap(ErrCodeLLMCallFailed, "LLM 调用失败", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return "", p.Name, p.Model, fmt.Errorf("[%d]LLM 响应读取失败: %w", ErrCodeLLMCallFailed, err)
+		return "", p.Name, p.Model, errx.Wrap(ErrCodeLLMCallFailed, "LLM 响应读取失败", err)
 	}
 	var cr chatResponse
 	if err := json.Unmarshal(raw, &cr); err != nil {
-		return "", p.Name, p.Model, fmt.Errorf("[%d]LLM 响应非 JSON(HTTP %d): %s",
-			ErrCodeLLMCallFailed, resp.StatusCode, errSnippet(raw))
+		return "", p.Name, p.Model, errx.New(ErrCodeLLMCallFailed,
+			fmt.Sprintf("LLM 响应非 JSON(HTTP %d): %s", resp.StatusCode, errSnippet(raw)))
 	}
 	if cr.Error != nil && cr.Error.Message != "" {
-		return "", p.Name, p.Model, fmt.Errorf("[%d]LLM 返回错误: %s", ErrCodeLLMCallFailed, cr.Error.Message)
+		return "", p.Name, p.Model, errx.New(ErrCodeLLMCallFailed, "LLM 返回错误: "+cr.Error.Message)
 	}
 	if len(cr.Choices) == 0 {
-		return "", p.Name, p.Model, fmt.Errorf("[%d]LLM 响应无 choices(HTTP %d)", ErrCodeLLMCallFailed, resp.StatusCode)
+		return "", p.Name, p.Model, errx.New(ErrCodeLLMCallFailed,
+			fmt.Sprintf("LLM 响应无 choices(HTTP %d)", resp.StatusCode))
 	}
 	return cr.Choices[0].Message.Content, p.Name, p.Model, nil
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/aiops/model"
 	"github.com/hequan2017/new-ops/server/plugin/aiops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var Api = new(AiopsApi)
@@ -25,7 +26,7 @@ type AiopsApi struct{}
 func (a *AiopsApi) GetProviders(c *gin.Context) {
 	list, err := service.AiopsService.GetProviders()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取供应商失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -46,7 +47,7 @@ func (a *AiopsApi) SaveProvider(c *gin.Context) {
 		return
 	}
 	if err := service.AiopsService.SaveProvider(&p); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithMessage("保存成功", c)
@@ -66,7 +67,7 @@ func (a *AiopsApi) DeleteProvider(c *gin.Context) {
 		return
 	}
 	if err := service.AiopsService.DeleteProvider(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -98,7 +99,7 @@ func (a *AiopsApi) Chat(c *gin.Context) {
 	content, provider, modelName, err := service.AiopsService.Chat(
 		c.Request.Context(), req.ProviderID, req.System, req.Prompt)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "调用失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{
@@ -128,7 +129,7 @@ func (a *AiopsApi) Diagnose(c *gin.Context) {
 	rec, err := service.AiopsService.DiagnosePod(
 		c.Request.Context(), req.ClusterID, req.Cluster, req.Namespace, req.Pod)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "诊断失败")
 		return
 	}
 	response.OkWithDetailed(rec, "诊断完成", c)
@@ -156,7 +157,7 @@ func (a *AiopsApi) GetDiagnosisList(c *gin.Context) {
 	}
 	list, total, err := service.AiopsService.GetDiagnosisList(req.Page, req.PageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -177,7 +178,7 @@ func (a *AiopsApi) GetDiagnosis(c *gin.Context) {
 	}
 	rec, err := service.AiopsService.GetDiagnosis(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(rec, "获取成功", c)
