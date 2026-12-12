@@ -362,6 +362,9 @@ make build-agent          # 产物 agent/baize-agent，scp 到目标机即可（
 - REST 资源 `/api/<插件>/<资源>`，动作类 POST 子资源；WebSocket `/ws/<插件>/*`（query token 握手自验），SSE `/sse/<插件>/*`
 - 响应统一 `{code, data, msg}`，列表分页 `pageInfo`
 - **错误码分段**（每插件独占）：asset=1000-1099 · term=1100-1199 · job=1200-1299 · pipeline=1300-1399 · container=1400-1499 · k8s=1500-1599 · gpu=1600-1699 · dbops=1700-1799 · monitor=1800-1899 · workflow=1900-1999 · agent/org/aiops=2000-2199 · llmops=2200-2299 · oplib=2300-2399 · exam=2400-2499 · artsci=2500-2599 · fanhua=2600-2699 · ziqiang=2700-2799 · eduadmin=2800-2899 · crossauth=2900-2999 · policyreg=3000-3099；通用错误沿用 GVA 7xxx 段
+- 业务错误经 `errx.Respond` 输出：`code` 为插件分段码，`msg` 为错误文案，HTTP 200 与 `{code,data,msg}` 结构不变；参数绑定等非业务错误沿用通用失败码 7。写法见 [插件开发规范 4.3](docs/plugin-dev-guide.md)
+- 存储类错误统一码（落库 / 查询失败）：asset 1023 · term 1104 · job 1215 · pipeline 1305 · container 1416 · k8s 1516 · gpu 1600 · dbops 1711 · monitor 1802 · workflow 1900 · agent 2006 · aiops 2016 · llmops 2279 · oplib 2313 · exam 2421 · artsci 2519 · fanhua 2606 · ziqiang 2719 · eduadmin 2841 · crossauth 2927 · policyreg 3004
+- 错误码去重调整（此前错误码只出现在消息文本里、未到达响应 `code`，前后端均无对具体数字的引用）：asset「跳板机非法 / 主机指纹不匹配」1012/1013 → 1021/1022；container「接入点 agent 模式」1412/1413 → 1414/1415；llmops `ErrCodeIntervene` 2298 → 2222、`ErrCodeQuota` 2299 → 2263
 - Swagger 注释随代码同步（`/swagger/index.html`）
 
 ---
@@ -406,7 +409,8 @@ server/plugin/<name>/
 ├── initialize/      # 路由 + 菜单/API/casbin 种子 + 表迁移 + 定时任务
 ├── api/v1/          # 接口层（参数绑定与响应，不含业务）
 ├── router/          # 路由分组（private= casbin；public= query token 自验）
-├── service/         # 业务逻辑（纯函数优先，单测写这里）
+├── repo/            # 数据访问层（GORM 语句只出现在这里）
+├── service/         # 业务逻辑（注入 db + repo；纯函数优先，单测写这里）
 └── model/           # model / request / response
 ```
 

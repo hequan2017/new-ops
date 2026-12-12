@@ -21,7 +21,8 @@ server/plugin/<name>/
 │   └── casbin.go        # 角色-API 授权种子
 ├── api/v1/              # 接口层：参数绑定与响应，禁止业务逻辑
 ├── router/              # 路由分组（initRouter 挂到 Private/Public Group）
-├── service/             # 业务逻辑（单元测试写这里，mock global.GVA_DB）
+├── repo/                # 数据访问层：GORM 语句只出现在这里（一个聚合一个文件）
+├── service/             # 业务逻辑（enter.go 注入 db + repo；单测注入 sqlite 内存库）
 ├── model/               # model / request / response
 └── config/              # 插件配置结构（对接 config.yaml）
 
@@ -120,11 +121,105 @@ func Router(engine *gin.Engine) {
 | Swagger | 每个导出接口写 swag 注释，`make doc` 可再生成 |
 | 命名 | 表名 `<plugin>_<entity>`；避免 GVA_ 前缀（保留给底座） |
 
+### 4.1 分层：api → service → repo
+
+| 层 | 职责 | 约定 |
+|---|---|---|
+| `repo/` | 全部 GORM 访问 | 无状态空结构体 `Repo` 的方法：动词开头、首参为会话 `db *gorm.DB`（事务体传 `tx`），只做查询与写库，不做业务判断，不引用 `global`；一个聚合一个文件，包文档只写在 `repo/repo.go` |
+| `service/` | 业务判断、校验、默认值回填、事务编排 | 不直接写 GORM，取数一律 `s.repo.Xxx(s.dbh(), …)`；返回 `error`（见 4.3） |
+| `api/v1/` | 参数绑定与响应 | 服务错误经 `errx.Respond`，成功沿用 `response.OkWithDetailed` |
+
+```go
+// repo/session_audit.go
+func (Repo) CreateSession(db *gorm.DB, sess *model.TermSession) error {
+	return db.Create(sess).Error
+}
+
+// service/session_audit.go
+if err := s.repo.CreateSession(s.dbh(), sess); err != nil {
+	return errx.Wrap(ErrCodeTermStore, "创建会话记录失败", err)
+}
+```
+
+### 4.2 依赖注入
+
+两种形态并存，新插件任选其一；**禁止在包级单例构造期捕获 `global.GVA_DB`**（构造早于底座建库）：
+
+- 基座嵌入（包级单例服务组：asset / term / job / pipeline / container / k8s / agent / monitor / llmops）：子服务嵌入 `serviceBase`，取库走 `dbh()`。单测以 `&XxxServiceStruct{serviceBase: base}` 组装。
+- 构造注入：`NewXxxService(db *gorm.DB) *XxxService`，结构体持有 `db` / `repo` 字段。
+
+```go
+// server/plugin/term/service/enter.go
+type serviceBase struct {
+	db   *gorm.DB
+	repo repo.Repo
+}
+
+// dbh 当前会话：显式注入优先，否则底座全局库
+func (b serviceBase) dbh() *gorm.DB {
+	if b.db != nil {
+		return b.db
+	}
+	return global.GVA_DB
+}
+```
+
+### 4.3 错误契约（errx）
+
+共享内核 `server/plugin/plugin-tool/errx`：
+
+| API | 用途 |
+|---|---|
+| `errx.New(code, msg)` | 业务错误：校验、重名、不存在、状态守卫 |
+| `errx.Wrap(code, msg, cause)` | 带底层原因：消息为 `msg: cause`，保留 Unwrap 链；只在 `err != nil` 分支调用 |
+| `errx.CodeOf(err)` | 取链上的分段码；非业务错误返回 0 |
+| `errx.Respond(c, err, fallback)` | api 统一错误响应：AppError → `{code: 分段码, msg}`，其余 → `{code: 7, msg: fallback}`；HTTP 200 与 `{code,data,msg}` 结构不变 |
+
+- service 只返回 AppError 链：不把错误码拼进消息、不自定义错误结构体、不丢弃影响业务判定的落库 / 计数错误（静默丢弃一律改为显式返回；尽力而为的旁路写用 `_ =` 加注释说明）。
+- 事务结果不原样返回：事务内已带码的错误原样上抛，开启 / 提交阶段的裸错误补存储码。
+
+```go
+if err := s.dbh().Transaction(func(tx *gorm.DB) error { … }); err != nil {
+	if errx.CodeOf(err) != 0 {
+		return err
+	}
+	return errx.Wrap(ErrCodeTermStore, "删除失败", err)
+}
+```
+
+- api 只在「该站点 `err` 的全部可达错误都带码」时用 `errx.Respond`。参数绑定错误，以及可达外部服务 / 解析类裸错误的站点，保留 `response.FailWithMessage(err.Error(), c)`——换成 Respond 会把真实原因遮蔽为兜底文案。
+- 消息形态：多数插件直接写文案；llmops 沿用 `[码]文案`（既有测试按码断言消息）。
+
+### 4.4 存储类错误码
+
+各插件在自己的分段内为「落库 / 查询失败」保留一个统一码，service 用 `errx.Wrap(该码, "动作失败", err)` 包装裸 GORM 错误：
+
+| 插件 | 常量 | 码 | 插件 | 常量 | 码 |
+|---|---|---|---|---|---|
+| asset | `ErrCodeAssetStore` | 1023 | agent | `ErrCodeAgentStore` | 2006 |
+| term | `ErrCodeTermStore` | 1104 | aiops | `ErrCodeProviderStore` | 2016 |
+| job | `ErrCodeJobStore` | 1215 | llmops | `ErrCodeLlmopsStore` | 2279 |
+| pipeline | `ErrCodePlStore` | 1305 | oplib | `ErrCodeOpStore` | 2313 |
+| container | `ErrCodeCtStore` | 1416 | exam | `ErrCodeExamStore` | 2421 |
+| k8s | `ErrCodeK8sStore` | 1516 | artsci | `ErrCodeArtsciStore` | 2519 |
+| gpu | `ErrCodeGpuStore` | 1600 | fanhua | `ErrCodeFanhuaStore` | 2606 |
+| dbops | `ErrCodeDbopsStore` | 1711 | ziqiang | `ErrCodeZqStore` | 2719 |
+| monitor | `ErrCodeMonitorStore` | 1802 | eduadmin | `ErrCodeEduStore` | 2841 |
+| workflow | `ErrCodeWfStore` | 1900 | crossauth | `ErrCodeCaStore` | 2927 |
+|  |  |  | policyreg | `ErrCodePrStore` | 3004 |
+
 ## 5. 测试与验收
 
 - 单元测试：service 层为主，**全量 `go test ./...` 必须绿**（场85-87 已根治 ast 注入对称性与环境依赖，不再依赖 `-short` 隔离；CI 已同步放开全量）。**禁止在测试中修改仓库源文件**。
 - 依赖全局初始化（GVA_DB/GVA_CONFIG）的测试加环境守卫跳过（不可达 `t.Skip`，参考 mcp/client 与 auto_code 的守卫模式）。
 - 每场完成定义（DoD）：代码+编译+单测+Swagger+初始化脚本+push+**测试环境部署冒烟通过**。
+
+### 5.1 DB 路径单测（内存库）
+
+- 夹具：`data.OpenMemory(models...)`（`plugin/plugin-tool/data`，sqlite 内存库，只迁移传入的模型表）打开后注入服务基座；样板见 `server/plugin/llmops/service/db_testutil_test.go`。
+- 覆盖口径：校验码、默认值回填、重名拦截、状态守卫、事务回滚、列表与分页过滤；各读写路径的存储故障用 `db.Migrator().DropTable(...)` 制造后断言存储码。
+- 错误断言用 `errx.CodeOf(err)`，不断言整条消息文本。
+- 不用 `t.Parallel`（夹具会替换进程级全局状态）、`Sleep`、外部服务调用。
 
 ## 6. 部署
 
