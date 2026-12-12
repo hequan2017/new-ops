@@ -25,7 +25,7 @@ type StatefulSetInfo struct {
 
 // ListStatefulSets StatefulSet 列表
 func (s *K8sClusterService) ListStatefulSets(clusterID uint, namespace string) ([]StatefulSetInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ type DaemonSetInfo struct {
 
 // ListDaemonSets DaemonSet 列表
 func (s *K8sClusterService) ListDaemonSets(clusterID uint, namespace string) ([]DaemonSetInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (s *K8sClusterService) GetWorkloadYAML(clusterID uint, kind, namespace, nam
 	if err := validateNsName(namespace, name); err != nil {
 		return "", err
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +177,7 @@ func (s *K8sClusterService) GetPodDetail(clusterID uint, namespace, name string)
 	if err := validateNsName(namespace, name); err != nil {
 		return nil, err
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (s *K8sClusterService) DeletePod(clusterID uint, namespace, name string) er
 	if err := validateNsName(namespace, name); err != nil {
 		return err
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return err
 	}
@@ -264,7 +264,7 @@ type PVCInfo struct {
 
 // ListPVCs PVC 列表
 func (s *K8sClusterService) ListPVCs(clusterID uint, namespace string) ([]PVCInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +304,7 @@ type IngressInfo struct {
 
 // ListIngresses Ingress 列表（networking.k8s.io/v1）
 func (s *K8sClusterService) ListIngresses(clusterID uint, namespace string) ([]IngressInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +356,7 @@ type EventInfo struct {
 
 // ListEvents 事件列表（按最近时间倒序，上限 200 条）
 func (s *K8sClusterService) ListEvents(clusterID uint, namespace string) ([]EventInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}

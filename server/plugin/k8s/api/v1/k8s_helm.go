@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 type k8sHelm struct{}
@@ -306,7 +307,7 @@ func (h *k8sHelm) CreateHelmRepo(c *gin.Context) {
 	}
 	r := &model.K8sHelmRepo{Name: req.Name, URL: req.URL, Remark: req.Remark}
 	if err := k8sClusterService.CreateHelmRepo(r); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "登记仓库失败")
 		return
 	}
 	response.OkWithMessage("登记成功", c)
@@ -326,7 +327,7 @@ func (h *k8sHelm) DeleteHelmRepo(c *gin.Context) {
 		return
 	}
 	if err := k8sClusterService.DeleteHelmRepo(id); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除仓库失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -342,7 +343,7 @@ func (h *k8sHelm) DeleteHelmRepo(c *gin.Context) {
 func (h *k8sHelm) GetHelmRepoList(c *gin.Context) {
 	list, err := k8sClusterService.GetHelmRepoList()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询仓库列表失败")
 		return
 	}
 	response.OkWithData(list, c)

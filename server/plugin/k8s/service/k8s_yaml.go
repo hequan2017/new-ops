@@ -158,7 +158,7 @@ func (s *K8sClusterService) prepareApply(clusterID uint, kind, namespace, name, 
 	if strings.TrimSpace(yamlText) == "" {
 		return nil, nil, nil, newK8sErr(ErrCodeYAMLEmpty, "YAML 内容不能为空")
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, nil, nil, err
 	}

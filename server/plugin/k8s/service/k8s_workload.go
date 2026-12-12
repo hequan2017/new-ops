@@ -8,9 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
+	"gorm.io/gorm"
+
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/k8s/repo"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -25,11 +27,12 @@ var clientsetCache sync.Map // map[uint]*kubernetes.Clientset
 func invalidateClientsetCache(clusterID uint) { clientsetCache.Delete(clusterID) }
 
 // clientsetForCluster 解密 kubeconfig 并构造 clientset（带按集群缓存）
-func clientsetForCluster(clusterID uint) (*kubernetes.Clientset, model.K8sCluster, error) {
-	var c model.K8sCluster
-	if err := global.GVA_DB.First(&c, clusterID).Error; err != nil {
-		return nil, c, fmt.Errorf("集群不存在: %w", err)
+func clientsetForCluster(db *gorm.DB, clusterID uint) (*kubernetes.Clientset, model.K8sCluster, error) {
+	row, err := repo.Repo{}.FindK8sCluster(db, clusterID)
+	if err != nil {
+		return nil, model.K8sCluster{}, fmt.Errorf("集群不存在: %w", err)
 	}
+	c := *row
 	if v, ok := clientsetCache.Load(clusterID); ok {
 		return v.(*kubernetes.Clientset), c, nil
 	}
@@ -74,7 +77,7 @@ type PodInfo struct {
 
 // ListPods Pod 列表（namespace 为空则全命名空间）
 func (s *K8sClusterService) ListPods(clusterID uint, namespace string) ([]PodInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +120,7 @@ type DeploymentInfo struct {
 
 // ListDeployments Deployment 列表
 func (s *K8sClusterService) ListDeployments(clusterID uint, namespace string) ([]DeploymentInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +152,7 @@ type NodeInfo struct {
 
 // ListNodes 节点列表
 func (s *K8sClusterService) ListNodes(clusterID uint) ([]NodeInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +174,7 @@ func (s *K8sClusterService) ListNodes(clusterID uint) ([]NodeInfo, error) {
 
 // GetPodLogs Pod 日志（tailLines 限流，最长 1MB）
 func (s *K8sClusterService) GetPodLogs(clusterID uint, namespace, pod, container string, tailLines int64) (logs string, err error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return "", err
 	}

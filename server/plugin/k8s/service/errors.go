@@ -1,5 +1,7 @@
 package service
 
+import "github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
+
 // k8s 插件错误码段：1500-1599
 const (
 	ErrCodeClusterNameRequired = 1501
@@ -17,14 +19,10 @@ const (
 	ErrCodeK8sAgentAssetRequired = 1515
 )
 
-// K8sError k8s 插件错误
-type K8sError struct {
-	Code int
-	Msg  string
-}
-
-func (e *K8sError) Error() string { return e.Msg }
+// K8sError 带业务错误码的错误：类型别名为内核 errx.AppError，分段码经 errx.Respond 直达响应 code 字段
+// （既有调用点与 errors.As / 类型断言零改动）
+type K8sError = errx.AppError
 
 func newK8sErr(code int, msg string) *K8sError {
-	return &K8sError{Code: code, Msg: msg}
+	return errx.New(code, msg)
 }

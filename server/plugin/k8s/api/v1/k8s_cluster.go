@@ -8,6 +8,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 type k8sCluster struct{}
@@ -57,7 +58,7 @@ func (a *k8sCluster) DeleteCluster(c *gin.Context) {
 		return
 	}
 	if err := k8sClusterService.DeleteCluster(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除集群失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -74,7 +75,7 @@ func (a *k8sCluster) DeleteCluster(c *gin.Context) {
 func (a *k8sCluster) GetClusterList(c *gin.Context) {
 	list, err := k8sClusterService.GetClusterList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询集群列表失败")
 		return
 	}
 	response.OkWithData(list, c)

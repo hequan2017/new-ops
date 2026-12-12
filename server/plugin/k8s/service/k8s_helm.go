@@ -13,9 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
+	"gorm.io/gorm"
+
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/k8s/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -68,14 +71,15 @@ func (g *helmRestGetter) ToRawKubeConfigLoader() clientcmd.ClientConfig {
 }
 
 // helmActionConfig 为集群构造 helm action 配置（release 存 secret，默认 namespace）
-func helmActionConfig(clusterID uint, namespace string) (*action.Configuration, error) {
+func helmActionConfig(db *gorm.DB, clusterID uint, namespace string) (*action.Configuration, error) {
 	if namespace == "" {
 		namespace = "default"
 	}
-	var c model.K8sCluster
-	if err := global.GVA_DB.First(&c, clusterID).Error; err != nil {
+	row, err := repo.Repo{}.FindK8sCluster(db, clusterID)
+	if err != nil {
 		return nil, fmt.Errorf("集群不存在: %w", err)
 	}
+	c := *row
 	if c.ViaAgent {
 		return nil, newK8sErr(ErrCodeK8sAgentUnsupported, "agent 模式集群暂不支持 Helm（chart 拉取需直连凭据）")
 	}
@@ -107,7 +111,7 @@ type HelmReleaseInfo struct {
 
 // ListHelmReleases release 列表（namespace 空=全命名空间）
 func (s *K8sClusterService) ListHelmReleases(clusterID uint, namespace string) ([]HelmReleaseInfo, error) {
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +146,7 @@ func (s *K8sClusterService) InstallHelmRelease(clusterID uint, namespace, releas
 	if err != nil {
 		return nil, err
 	}
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -233,24 +237,34 @@ func (s *K8sClusterService) CreateHelmRepo(r *model.K8sHelmRepo) error {
 	if err := validateRepoURL(r.URL); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.K8sHelmRepo{}).Where("name = ?", r.Name).Count(&count)
+	count, err := s.repo.CountK8sHelmRepoByName(s.dbh(), r.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "查询仓库重名失败", err)
+	}
 	if count > 0 {
 		return newK8sErr(ErrCodeClusterDuplicate, fmt.Sprintf("仓库已存在: %s", r.Name))
 	}
-	return global.GVA_DB.Create(r).Error
+	if err := s.repo.CreateK8sHelmRepo(s.dbh(), r); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "创建仓库失败", err)
+	}
+	return nil
 }
 
 // DeleteHelmRepo 删除仓库登记
 func (s *K8sClusterService) DeleteHelmRepo(id uint) error {
-	return global.GVA_DB.Delete(&model.K8sHelmRepo{}, id).Error
+	if err := s.repo.DeleteK8sHelmRepo(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "删除仓库失败", err)
+	}
+	return nil
 }
 
 // GetHelmRepoList 仓库列表
 func (s *K8sClusterService) GetHelmRepoList() ([]*model.K8sHelmRepo, error) {
-	var list []*model.K8sHelmRepo
-	err := global.GVA_DB.Order("id DESC").Find(&list).Error
-	return list, err
+	list, err := s.repo.K8sHelmRepoList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeK8sStore, "查询仓库列表失败", err)
+	}
+	return list, nil
 }
 
 // helmChartRefRe chart 引用白名单：Helm 的 LocateChart 对本地已存在路径优先于仓库解析
@@ -298,19 +312,19 @@ func (s *K8sClusterService) InstallHelmFromRepo(clusterID uint, repoID uint, nam
 	if namespace == "" || releaseName == "" || chartRef == "" {
 		return nil, newK8sErr(ErrCodeNamespaceReq, "namespace/releaseName/chart 必填")
 	}
-	var repo model.K8sHelmRepo
-	if err := global.GVA_DB.First(&repo, repoID).Error; err != nil {
+	hr, err := s.repo.FindK8sHelmRepo(s.dbh(), repoID)
+	if err != nil {
 		return nil, newK8sErr(ErrCodeClusterNotFound, "仓库不存在")
 	}
 	vals, err := parseValuesYAML(valuesYAML)
 	if err != nil {
 		return nil, err
 	}
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return nil, err
 	}
-	ch, err := locateRepoChart(&repo, chartRef, version)
+	ch, err := locateRepoChart(hr, chartRef, version)
 	if err != nil {
 		return nil, err
 	}
@@ -349,11 +363,11 @@ func (s *K8sClusterService) GetHelmChartMetaFromRepo(repoID uint, chartRef, vers
 	if chartRef == "" {
 		return nil, newK8sErr(ErrCodeNamespaceReq, "chart 名必填")
 	}
-	var repo model.K8sHelmRepo
-	if err := global.GVA_DB.First(&repo, repoID).Error; err != nil {
+	hr, err := s.repo.FindK8sHelmRepo(s.dbh(), repoID)
+	if err != nil {
 		return nil, newK8sErr(ErrCodeClusterNotFound, "仓库不存在")
 	}
-	ch, err := locateRepoChart(&repo, chartRef, version)
+	ch, err := locateRepoChart(hr, chartRef, version)
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +402,7 @@ func (s *K8sClusterService) GetHelmReleaseDetail(clusterID uint, namespace, name
 	if namespace == "" || name == "" {
 		return nil, newK8sErr(ErrCodeNamespaceReq, "namespace/name 必填")
 	}
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +422,7 @@ func (s *K8sClusterService) UninstallHelmRelease(clusterID uint, namespace, name
 	if namespace == "" || name == "" {
 		return newK8sErr(ErrCodeNamespaceReq, "namespace/name 必填")
 	}
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return err
 	}
@@ -425,7 +439,7 @@ func (s *K8sClusterService) RollbackHelmRelease(clusterID uint, namespace, name 
 	if namespace == "" || name == "" {
 		return newK8sErr(ErrCodeNamespaceReq, "namespace/name 必填")
 	}
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return err
 	}
@@ -463,7 +477,7 @@ type HelmHistoryItem struct {
 
 // GetHelmHistory release 历史（按 revision 升序）
 func (s *K8sClusterService) GetHelmHistory(clusterID uint, namespace, name string) ([]HelmHistoryItem, error) {
-	actionCfg, err := helmActionConfig(clusterID, namespace)
+	actionCfg, err := helmActionConfig(s.dbh(), clusterID, namespace)
 	if err != nil {
 		return nil, err
 	}

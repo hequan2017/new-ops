@@ -44,7 +44,7 @@ func (s *K8sClusterService) ScaleDeployment(clusterID uint, namespace, name stri
 	if err := validateReplicas(replicas); err != nil {
 		return err
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (s *K8sClusterService) RestartDeployment(clusterID uint, namespace, name st
 	if err := validateNsName(namespace, name); err != nil {
 		return err
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return err
 	}

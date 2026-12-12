@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gorm"
+
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,8 +117,8 @@ func nodeResourceFrom(list corev1.ResourceList) NodeResource {
 }
 
 // getNodeAndClientset 取节点对象与 clientset（详情/写操作共用）
-func getNodeAndClientset(clusterID uint, name string) (*corev1.Node, *kubernetes.Clientset, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+func getNodeAndClientset(db *gorm.DB, clusterID uint, name string) (*corev1.Node, *kubernetes.Clientset, error) {
+	cs, _, err := clientsetForCluster(db, clusterID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,7 +134,7 @@ func getNodeAndClientset(clusterID uint, name string) (*corev1.Node, *kubernetes
 
 // GetNodeDetail 节点详情
 func (s *K8sClusterService) GetNodeDetail(clusterID uint, name string) (*NodeDetail, error) {
-	n, _, err := getNodeAndClientset(clusterID, name)
+	n, _, err := getNodeAndClientset(s.dbh(), clusterID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +175,7 @@ func cordonPatch(cordon bool) []byte {
 
 // SetNodeSchedulability 节点隔离/恢复调度（cordon=true 隔离）
 func (s *K8sClusterService) SetNodeSchedulability(clusterID uint, name string, cordon bool) error {
-	_, cs, err := getNodeAndClientset(clusterID, name)
+	_, cs, err := getNodeAndClientset(s.dbh(), clusterID, name)
 	if err != nil {
 		return err
 	}
@@ -237,7 +239,7 @@ func drainDecisions(pods []corev1.Pod) (evict, skip []drainItem) {
 
 // DrainNode 节点驱逐：先 cordon，再对非 DaemonSet/非镜像 Pod 提交 Eviction（gracePeriod 秒，<0 用 Pod 默认）
 func (s *K8sClusterService) DrainNode(clusterID uint, name string, gracePeriod int64) (*DrainResult, error) {
-	_, cs, err := getNodeAndClientset(clusterID, name)
+	_, cs, err := getNodeAndClientset(s.dbh(), clusterID, name)
 	if err != nil {
 		return nil, err
 	}

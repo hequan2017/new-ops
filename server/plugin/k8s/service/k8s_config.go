@@ -21,7 +21,7 @@ type ServiceInfo struct {
 
 // ListServices Service 列表
 func (s *K8sClusterService) ListServices(clusterID uint, namespace string) ([]ServiceInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ type ConfigMapInfo struct {
 
 // ListConfigMaps ConfigMap 列表（只回显数据键，不回显值）
 func (s *K8sClusterService) ListConfigMaps(clusterID uint, namespace string) ([]ConfigMapInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ type SecretInfo struct {
 
 // ListSecrets Secret 列表（值永不回显）
 func (s *K8sClusterService) ListSecrets(clusterID uint, namespace string) ([]SecretInfo, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}

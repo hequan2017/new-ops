@@ -6,8 +6,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
+	"gorm.io/gorm"
+
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/k8s/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -15,10 +18,10 @@ import (
 func isSuperAdmin(authorityID uint) bool { return authorityID == 888 }
 
 // grantedNamespaces 用户在集群被授权的 namespace 列表
-func grantedNamespaces(clusterID, userID uint) ([]string, error) {
-	var rows []model.K8sNsGrant
-	if err := global.GVA_DB.Where("cluster_id = ? AND user_id = ?", clusterID, userID).Find(&rows).Error; err != nil {
-		return nil, err
+func grantedNamespaces(db *gorm.DB, clusterID, userID uint) ([]string, error) {
+	rows, err := repo.Repo{}.K8sNsGrantListOfUser(db, clusterID, userID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeK8sStore, "查询命名空间授权失败", err)
 	}
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
@@ -28,11 +31,11 @@ func grantedNamespaces(clusterID, userID uint) ([]string, error) {
 }
 
 // namespaceVisible 指定 namespace 对用户是否可见（超管恒真）
-func namespaceVisible(clusterID, userID, authorityID uint, namespace string) bool {
+func namespaceVisible(db *gorm.DB, clusterID, userID, authorityID uint, namespace string) bool {
 	if isSuperAdmin(authorityID) {
 		return true
 	}
-	granted, err := grantedNamespaces(clusterID, userID)
+	granted, err := grantedNamespaces(db, clusterID, userID)
 	if err != nil {
 		return false
 	}
@@ -46,11 +49,11 @@ func namespaceVisible(clusterID, userID, authorityID uint, namespace string) boo
 
 // scopedList 命名空间类列表统一过滤：超管按原语义（空=全部）；
 // 普通用户显式 ns 须在授权内（否则空结果），空 ns 聚合全部授权 ns
-func scopedList[T any](clusterID, userID, authorityID uint, namespace string, fetch func(ns string) ([]T, error)) ([]T, error) {
+func scopedList[T any](db *gorm.DB, clusterID, userID, authorityID uint, namespace string, fetch func(ns string) ([]T, error)) ([]T, error) {
 	if isSuperAdmin(authorityID) {
 		return fetch(namespace)
 	}
-	granted, err := grantedNamespaces(clusterID, userID)
+	granted, err := grantedNamespaces(db, clusterID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +88,7 @@ type NsVisibilityItem struct {
 
 // ListNamespacesForUser 集群实际 namespace 列表 + 当前用户授权标记
 func (s *K8sClusterService) ListNamespacesForUser(clusterID, userID, authorityID uint) ([]NsVisibilityItem, error) {
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +98,7 @@ func (s *K8sClusterService) ListNamespacesForUser(clusterID, userID, authorityID
 	}
 	grantedSet := map[string]bool{}
 	if !isSuperAdmin(authorityID) {
-		granted, err := grantedNamespaces(clusterID, userID)
+		granted, err := grantedNamespaces(s.dbh(), clusterID, userID)
 		if err != nil {
 			return nil, err
 		}
@@ -120,22 +123,30 @@ func (s *K8sClusterService) CreateNsGrant(g *model.K8sNsGrant) error {
 	if g.ClusterID == 0 || g.Namespace == "" || g.UserID == 0 {
 		return newK8sErr(ErrCodeNamespaceReq, "clusterId/namespace/userId 必填")
 	}
+	db := s.dbh()
 	// 先硬清同键软删残留：唯一索引含软删行，不清会以 2067 挡住重新授权（同 asset IP 唯一索引教训）
-	global.GVA_DB.Unscoped().
-		Where("cluster_id = ? AND namespace = ? AND user_id = ? AND deleted_at IS NOT NULL", g.ClusterID, g.Namespace, g.UserID).
-		Delete(&model.K8sNsGrant{})
-	var count int64
-	global.GVA_DB.Model(&model.K8sNsGrant{}).
-		Where("cluster_id = ? AND namespace = ? AND user_id = ?", g.ClusterID, g.Namespace, g.UserID).Count(&count)
+	if err := s.repo.DeleteK8sNsGrantSoftDeleted(db, g.ClusterID, g.Namespace, g.UserID); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "清理授权软删残留失败", err)
+	}
+	count, err := s.repo.CountK8sNsGrant(db, g.ClusterID, g.Namespace, g.UserID)
+	if err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "查询授权重名失败", err)
+	}
 	if count > 0 {
 		return newK8sErr(ErrCodeClusterDuplicate, "该用户已被授权此命名空间")
 	}
-	return global.GVA_DB.Create(g).Error
+	if err := s.repo.CreateK8sNsGrant(db, g); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "创建命名空间授权失败", err)
+	}
+	return nil
 }
 
 // DeleteNsGrant 收回授权
 func (s *K8sClusterService) DeleteNsGrant(id uint) error {
-	return global.GVA_DB.Delete(&model.K8sNsGrant{}, id).Error
+	if err := s.repo.DeleteK8sNsGrant(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "收回命名空间授权失败", err)
+	}
+	return nil
 }
 
 // ListNsGrants 集群授权清单（含用户名，888 管理面）
@@ -149,20 +160,16 @@ type NsGrantItem struct {
 }
 
 func (s *K8sClusterService) ListNsGrants(clusterID uint) ([]NsGrantItem, error) {
-	var rows []model.K8sNsGrant
-	if err := global.GVA_DB.Where("cluster_id = ?", clusterID).Order("namespace, user_id").Find(&rows).Error; err != nil {
-		return nil, err
+	rows, err := s.repo.K8sNsGrantListByCluster(s.dbh(), clusterID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeK8sStore, "查询授权清单失败", err)
 	}
 	out := make([]NsGrantItem, 0, len(rows))
 	for _, r := range rows {
 		item := NsGrantItem{ID: r.ID, ClusterID: r.ClusterID, Namespace: r.Namespace, UserID: r.UserID}
-		// 用户信息联查（独立结构承接——Scan 会按列覆写同名映射字段，不可扫进预填结构）
-		var u struct {
-			Username string `gorm:"column:username"`
-			NickName string `gorm:"column:nick_name"`
-		}
-		global.GVA_DB.Table("sys_users").Select("username, nick_name").Where("id = ?", r.UserID).Scan(&u)
-		item.Username, item.NickName = u.Username, u.NickName
+		// 用户名/昵称为旁路装饰读：sys_users 缺行或读失败仅留空，不阻断授权清单（维持原实现的忽略口径）
+		username, nickName, _ := s.repo.FindSysUserNameNickName(s.dbh(), r.UserID)
+		item.Username, item.NickName = username, nickName
 		out = append(out, item)
 	}
 	return out, nil
@@ -170,7 +177,7 @@ func (s *K8sClusterService) ListNsGrants(clusterID uint) ([]NsGrantItem, error) 
 
 // GuardNamespace 单对象读写守卫（detail/logs/yaml/history 等命名空间内资源）
 func (s *K8sClusterService) GuardNamespace(clusterID, userID, authorityID uint, namespace string) error {
-	if namespaceVisible(clusterID, userID, authorityID, namespace) {
+	if namespaceVisible(s.dbh(), clusterID, userID, authorityID, namespace) {
 		return nil
 	}
 	return newK8sErr(ErrCodeNsForbidden, fmt.Sprintf("无命名空间 %s 的访问权限", namespace))
@@ -185,7 +192,7 @@ func (s *K8sClusterService) ScopedOverview(clusterID, userID, authorityID uint) 
 	if isSuperAdmin(authorityID) {
 		return ov, nil
 	}
-	granted, err := grantedNamespaces(clusterID, userID)
+	granted, err := grantedNamespaces(s.dbh(), clusterID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +201,7 @@ func (s *K8sClusterService) ScopedOverview(clusterID, userID, authorityID uint) 
 		ov.Pods = PodSummary{}
 		return ov, nil
 	}
-	cs, _, err := clientsetForCluster(clusterID)
+	cs, _, err := clientsetForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -218,67 +225,67 @@ func (s *K8sClusterService) ScopedOverview(clusterID, userID, authorityID uint) 
 // ---- 列表类 scoped 变体（委托原实现 + 本文件过滤） ----
 
 func (s *K8sClusterService) ListPodsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]PodInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]PodInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]PodInfo, error) {
 		return s.ListPods(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListDeploymentsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]DeploymentInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]DeploymentInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]DeploymentInfo, error) {
 		return s.ListDeployments(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListStatefulSetsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]StatefulSetInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]StatefulSetInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]StatefulSetInfo, error) {
 		return s.ListStatefulSets(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListDaemonSetsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]DaemonSetInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]DaemonSetInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]DaemonSetInfo, error) {
 		return s.ListDaemonSets(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListServicesScoped(clusterID uint, namespace string, userID, authorityID uint) ([]ServiceInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]ServiceInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]ServiceInfo, error) {
 		return s.ListServices(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListConfigMapsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]ConfigMapInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]ConfigMapInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]ConfigMapInfo, error) {
 		return s.ListConfigMaps(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListSecretsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]SecretInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]SecretInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]SecretInfo, error) {
 		return s.ListSecrets(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListPVCsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]PVCInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]PVCInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]PVCInfo, error) {
 		return s.ListPVCs(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListIngressesScoped(clusterID uint, namespace string, userID, authorityID uint) ([]IngressInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]IngressInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]IngressInfo, error) {
 		return s.ListIngresses(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListEventsScoped(clusterID uint, namespace string, userID, authorityID uint) ([]EventInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]EventInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]EventInfo, error) {
 		return s.ListEvents(clusterID, ns)
 	})
 }
 
 func (s *K8sClusterService) ListHelmScoped(clusterID uint, namespace string, userID, authorityID uint) ([]HelmReleaseInfo, error) {
-	return scopedList(clusterID, userID, authorityID, namespace, func(ns string) ([]HelmReleaseInfo, error) {
+	return scopedList(s.dbh(), clusterID, userID, authorityID, namespace, func(ns string) ([]HelmReleaseInfo, error) {
 		return s.ListHelmReleases(clusterID, ns)
 	})
 }

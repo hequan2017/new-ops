@@ -4,17 +4,17 @@ package service
 import (
 	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
 	agentSvc "github.com/hequan2017/new-ops/server/plugin/agent/service"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
 // K8sClusterService 集群服务
-type K8sClusterService struct{}
+type K8sClusterService struct{ serviceBase }
 
 // validateCluster 集群校验（纯逻辑）
 func validateCluster(c *model.K8sCluster, kubeconfig string) error {
@@ -58,8 +58,11 @@ func (s *K8sClusterService) CreateCluster(c *model.K8sCluster, kubeconfig string
 	if err := validateCluster(c, kubeconfig); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.K8sCluster{}).Where("name = ?", c.Name).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountK8sClusterByName(db, c.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "查询集群重名失败", err)
+	}
 	if count > 0 {
 		return newK8sErr(ErrCodeClusterDuplicate, fmt.Sprintf("集群已存在: %s", c.Name))
 	}
@@ -79,7 +82,10 @@ func (s *K8sClusterService) CreateCluster(c *model.K8sCluster, kubeconfig string
 		return err
 	}
 	c.KubeconfigCipher = cipher
-	return global.GVA_DB.Create(c).Error
+	if err := s.repo.CreateK8sCluster(db, c); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "创建集群失败", err)
+	}
+	return nil
 }
 
 // createAgentCluster agent 模式注册：无 kubeconfig，凭 assetId 经集群内 agent 代理（K4；连接测试 best-effort）
@@ -90,8 +96,11 @@ func (s *K8sClusterService) createAgentCluster(c *model.K8sCluster) error {
 	if c.AssetID == 0 {
 		return newK8sErr(ErrCodeK8sAgentAssetRequired, "agent 模式必须关联资产（集群内运行 Agent 的节点）")
 	}
-	var count int64
-	global.GVA_DB.Model(&model.K8sCluster{}).Where("name = ?", c.Name).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountK8sClusterByName(db, c.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "查询集群重名失败", err)
+	}
 	if count > 0 {
 		return newK8sErr(ErrCodeClusterDuplicate, fmt.Sprintf("集群已存在: %s", c.Name))
 	}
@@ -103,37 +112,38 @@ func (s *K8sClusterService) createAgentCluster(c *model.K8sCluster) error {
 			c.Status = model.K8sStatusOnline
 		}
 	}
-	return global.GVA_DB.Create(c).Error
+	if err := s.repo.CreateK8sCluster(db, c); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "创建集群失败", err)
+	}
+	return nil
 }
 
 // DeleteCluster 删除集群
 func (s *K8sClusterService) DeleteCluster(id uint) error {
-	if err := global.GVA_DB.Delete(&model.K8sCluster{}, id).Error; err != nil {
-		return err
+	if err := s.repo.DeleteK8sCluster(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeK8sStore, "删除集群失败", err)
 	}
 	invalidateClientsetCache(id)
 	return nil
 }
 
 // GetClusterList 集群列表（密文与 kubeconfig 均不返回，模型字段已 json:"-"）
-func (s *K8sClusterService) GetClusterList(keyword string) (list []*model.K8sCluster, err error) {
-	db := global.GVA_DB.Model(&model.K8sCluster{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR remark LIKE ?", kw, kw)
+func (s *K8sClusterService) GetClusterList(keyword string) ([]*model.K8sCluster, error) {
+	list, err := s.repo.K8sClusterList(s.dbh(), keyword)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeK8sStore, "查询集群列表失败", err)
 	}
-	err = db.Order("id DESC").Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // TestCluster 对已注册集群做连接测试（解密 kubeconfig → ServerVersion）
 func (s *K8sClusterService) TestCluster(id uint) (version string, err error) {
-	var c model.K8sCluster
-	if err = global.GVA_DB.First(&c, id).Error; err != nil {
-		return "", err
+	c, err := s.repo.FindK8sCluster(s.dbh(), id)
+	if err != nil {
+		return "", errx.Wrap(ErrCodeK8sStore, "查询集群失败", err)
 	}
 	if c.ViaAgent {
-		cs, err := kubernetes.NewForConfig(agentRESTConfig(&c))
+		cs, err := kubernetes.NewForConfig(agentRESTConfig(c))
 		if err != nil {
 			return "", err
 		}

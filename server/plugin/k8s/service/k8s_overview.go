@@ -5,9 +5,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/k8s/repo"
+	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -21,11 +22,12 @@ func metricsClientsetForCluster(cfg *rest.Config) (*metricsv.Clientset, error) {
 }
 
 // restConfigForCluster 解密 kubeconfig 构造 RESTConfig（总览需要同时构造 core 与 metrics 客户端）
-func restConfigForCluster(clusterID uint) (*rest.Config, model.K8sCluster, error) {
-	var c model.K8sCluster
-	if err := global.GVA_DB.First(&c, clusterID).Error; err != nil {
-		return nil, c, fmt.Errorf("集群不存在: %w", err)
+func restConfigForCluster(db *gorm.DB, clusterID uint) (*rest.Config, model.K8sCluster, error) {
+	row, err := repo.Repo{}.FindK8sCluster(db, clusterID)
+	if err != nil {
+		return nil, model.K8sCluster{}, fmt.Errorf("集群不存在: %w", err)
 	}
+	c := *row
 	if c.ViaAgent {
 		return agentRESTConfig(&c), c, nil
 	}
@@ -76,7 +78,7 @@ type ClusterOverview struct {
 
 // GetClusterOverview 集群总览（metrics-server 不可用时降级：usage.metricsAvailable=false）
 func (s *K8sClusterService) GetClusterOverview(clusterID uint) (*ClusterOverview, error) {
-	cfg, c, err := restConfigForCluster(clusterID)
+	cfg, c, err := restConfigForCluster(s.dbh(), clusterID)
 	if err != nil {
 		return nil, err
 	}

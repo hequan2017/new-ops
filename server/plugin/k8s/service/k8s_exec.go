@@ -119,7 +119,7 @@ func (s *K8sClusterService) PodExecWS(ws *websocket.Conn, clusterID uint, namesp
 		_ = ws.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(4000, msg), time.Now().Add(5*time.Second))
 	}
-	cfg, c, err := restConfigForCluster(clusterID)
+	cfg, c, err := restConfigForCluster(s.dbh(), clusterID)
 	if err != nil {
 		fail(err.Error())
 		return

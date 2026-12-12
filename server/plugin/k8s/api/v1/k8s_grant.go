@@ -5,6 +5,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/k8s/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -55,7 +56,7 @@ func (g *k8sGrant) CreateNsGrant(c *gin.Context) {
 	}
 	gr := &model.K8sNsGrant{ClusterID: req.ClusterID, Namespace: req.Namespace, UserID: req.UserID}
 	if err := k8sClusterService.CreateNsGrant(gr); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "授权失败")
 		return
 	}
 	response.OkWithMessage("授权成功", c)
@@ -75,7 +76,7 @@ func (g *k8sGrant) DeleteNsGrant(c *gin.Context) {
 		return
 	}
 	if err := k8sClusterService.DeleteNsGrant(id); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "收回授权失败")
 		return
 	}
 	response.OkWithMessage("收回成功", c)
@@ -96,7 +97,7 @@ func (g *k8sGrant) ListNsGrants(c *gin.Context) {
 	}
 	list, err := k8sClusterService.ListNsGrants(clusterID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询授权清单失败")
 		return
 	}
 	response.OkWithData(list, c)
