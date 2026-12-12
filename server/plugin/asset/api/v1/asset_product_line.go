@@ -8,6 +8,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // parseUint 安全解析 uint 查询参数
@@ -34,7 +35,7 @@ func (a *assetProductLine) CreateAssetProductLine(c *gin.Context) {
 		return
 	}
 	if err := assetProductLineService.CreateAssetProductLine(&p); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -56,7 +57,7 @@ func (a *assetProductLine) DeleteAssetProductLine(c *gin.Context) {
 		return
 	}
 	if err := assetProductLineService.DeleteAssetProductLine(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -78,7 +79,7 @@ func (a *assetProductLine) UpdateAssetProductLine(c *gin.Context) {
 		return
 	}
 	if err := assetProductLineService.UpdateAssetProductLine(&p); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -95,7 +96,7 @@ func (a *assetProductLine) UpdateAssetProductLine(c *gin.Context) {
 func (a *assetProductLine) GetAssetProductLineList(c *gin.Context) {
 	list, err := assetProductLineService.GetAssetProductLineList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)

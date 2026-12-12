@@ -12,6 +12,7 @@ import (
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
 	assetReq "github.com/hequan2017/new-ops/server/plugin/asset/model/request"
 	"github.com/hequan2017/new-ops/server/plugin/asset/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -33,7 +34,7 @@ func (a *assetHost) CreateAssetHost(c *gin.Context) {
 		return
 	}
 	if err := assetHostService.CreateAssetHost(&h, utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -55,7 +56,7 @@ func (a *assetHost) DeleteAssetHost(c *gin.Context) {
 		return
 	}
 	if err := assetHostService.DeleteAssetHost(uint(req.ID), utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -81,7 +82,7 @@ func (a *assetHost) DeleteAssetHostByIds(c *gin.Context) {
 		ids = append(ids, uint(id))
 	}
 	if err := assetHostService.DeleteAssetHostByIds(ids, utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("批量删除成功", c)
@@ -103,7 +104,7 @@ func (a *assetHost) UpdateAssetHost(c *gin.Context) {
 		return
 	}
 	if err := assetHostService.UpdateAssetHost(&h, utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -130,7 +131,7 @@ func (a *assetHost) FindAssetHost(c *gin.Context) {
 	}
 	ok, err := assetHostService.CheckHostInScope(uint(req.ID), scope)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	if !ok {
@@ -139,7 +140,7 @@ func (a *assetHost) FindAssetHost(c *gin.Context) {
 	}
 	h, err := assetHostService.GetAssetHost(uint(req.ID))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(h, c)
@@ -166,7 +167,7 @@ func (a *assetHost) GetAssetHostList(c *gin.Context) {
 	}
 	list, total, err := assetHostService.GetAssetHostList(req.PageInfo, req.Status, req.RoomID, req.ProductLineID, scope, req.SortField, req.SortOrder)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{
@@ -204,7 +205,7 @@ func (a *assetHost) GetAssetHostHistory(c *gin.Context) {
 	}
 	ok, err := assetHostService.CheckHostInScope(uint(req.ID), scope)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	if !ok {
@@ -213,7 +214,7 @@ func (a *assetHost) GetAssetHostHistory(c *gin.Context) {
 	}
 	list, total, err := assetHostService.GetAssetHostHistoryList(uint(req.ID), info)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{
@@ -237,7 +238,7 @@ func (a *assetHost) ExportAssetHost(c *gin.Context) {
 		UserID:       utils.GetUserID(c),
 	})
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	buf, err := f.WriteToBuffer()
@@ -272,7 +273,7 @@ func (a *assetHost) ImportAssetHost(c *gin.Context) {
 	defer f.Close()
 	res, err := assetHostService.ImportAssetHosts(f, utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(res, "导入完成", c)
@@ -298,7 +299,7 @@ func (a *assetHost) CollectAssetHost(c *gin.Context) {
 	}
 	info, err := assetHostService.CollectHostFromCredential(req.ID, req.CredentialID, utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(info, "采集成功", c)
@@ -324,7 +325,7 @@ func (a *assetHost) SyncAliyunECS(c *gin.Context) {
 	}
 	res, err := assetHostService.SyncFromAliyunECS(req.CredentialID, req.Region, utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(res, "同步完成", c)
@@ -355,7 +356,7 @@ func (a *assetHost) DiscoverHosts(c *gin.Context) {
 	defer cancel()
 	result, err := assetHostService.DiscoverHosts(ctx, req.CIDR, req.Port, req.Concurrency, req.TimeoutMs)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(result, "探测完成", c)
@@ -384,7 +385,7 @@ func (a *assetHost) ImportDiscoveredHosts(c *gin.Context) {
 	}
 	created, skipped, err := assetHostService.ImportDiscoveredHosts(req.Hosts, utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"created": created, "skipped": skipped}, "导入完成", c)

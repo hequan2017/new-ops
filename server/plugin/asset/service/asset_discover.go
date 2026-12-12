@@ -16,6 +16,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
@@ -194,9 +195,9 @@ func (s *AssetHostService) ImportDiscoveredHosts(hosts []DiscoveredHost, operato
 	for _, h := range valid {
 		ips = append(ips, h.IP)
 	}
-	var existing []model.AssetHost
-	if err := global.GVA_DB.Unscoped().Where("ip IN ?", ips).Find(&existing).Error; err != nil {
-		return 0, skipped, err
+	existing, err := s.repo.FindHostsByIPs(s.dbh(), ips)
+	if err != nil {
+		return 0, skipped, errx.Wrap(ErrCodeAssetStore, "查询已占用IP失败", err)
 	}
 	taken := make(map[string]struct{}, len(existing))
 	for i := range existing {
@@ -222,8 +223,8 @@ func (s *AssetHostService) ImportDiscoveredHosts(hosts []DiscoveredHost, operato
 	if len(newHosts) == 0 {
 		return 0, skipped, nil
 	}
-	err = global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.CreateInBatches(newHosts, 500).Error; err != nil {
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateHostsInBatches(tx, newHosts); err != nil {
 			return err
 		}
 		histories := make([]model.AssetHostHistory, 0, len(newHosts))
@@ -239,10 +240,10 @@ func (s *AssetHostService) ImportDiscoveredHosts(hosts []DiscoveredHost, operato
 		if len(histories) == 0 {
 			return nil
 		}
-		return tx.Create(&histories).Error
+		return s.repo.CreateHostHistories(tx, histories)
 	})
 	if err != nil {
-		return 0, skipped, err
+		return 0, skipped, errx.Wrap(ErrCodeAssetStore, "网段发现导入落库失败", err)
 	}
 	return len(newHosts), skipped, nil
 }

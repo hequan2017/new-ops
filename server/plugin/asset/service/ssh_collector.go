@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	cssh "golang.org/x/crypto/ssh"
 )
 
@@ -241,9 +241,9 @@ func collectViaSSH(ip string, auth SSHAuth) (*CollectedInfo, string, error) {
 
 // CollectHostFromCredential 用绑定的凭据采集并回填主机资产
 func (s *AssetHostService) CollectHostFromCredential(hostID, credentialID uint, operator string) (*CollectedInfo, error) {
-	var host model.AssetHost
-	if err := global.GVA_DB.First(&host, hostID).Error; err != nil {
-		return nil, fmt.Errorf("查询主机失败: %w", err)
+	host, err := s.repo.FindHostByID(s.dbh(), hostID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询主机失败", err)
 	}
 	if host.IP == "" {
 		return nil, newServiceErr(ErrCodeIPInvalid, "主机缺少内网IP，无法采集")
@@ -286,11 +286,11 @@ func (s *AssetHostService) CollectHostFromCredential(hostID, credentialID uint, 
 	if host.SSHFP == "" && actualFP != "" {
 		updates["ssh_fp"] = actualFP // TOFU 首次录入指纹；已有指纹时 DialSSH 已强校验
 	}
-	err = global.GVA_DB.Model(&model.AssetHost{}).Where("id = ?", hostID).Updates(updates).Error
+	err = s.repo.UpdateHostColumnsByMap(s.dbh(), hostID, updates)
 	if err != nil {
-		return nil, fmt.Errorf("采集结果回填失败: %w", err)
+		return nil, errx.Wrap(ErrCodeAssetStore, "采集结果回填失败", err)
 	}
-	recordHostHistory(global.GVA_DB, hostID, model.HostHistoryUpdate,
+	recordHostHistory(s.dbh(), hostID, model.HostHistoryUpdate,
 		map[string]any{"action": "SSH采集", "collected": info, "fingerprint": actualFP}, operator)
 	return info, nil
 }

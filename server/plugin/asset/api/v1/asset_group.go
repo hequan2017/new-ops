@@ -6,6 +6,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 type assetGroup struct{}
@@ -32,7 +33,7 @@ func (a *assetGroup) CreateAssetGroup(c *gin.Context) {
 	}
 	g := &model.AssetGroup{Name: req.Name, Notes: req.Notes}
 	if err := assetGroupService.CreateAssetGroup(g, req.HostIDs, req.UserIDs); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -54,7 +55,7 @@ func (a *assetGroup) DeleteAssetGroup(c *gin.Context) {
 		return
 	}
 	if err := assetGroupService.DeleteAssetGroup(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -84,7 +85,7 @@ func (a *assetGroup) UpdateAssetGroup(c *gin.Context) {
 	g := &model.AssetGroup{Name: req.Name, Notes: req.Notes}
 	g.ID = req.ID
 	if err := assetGroupService.UpdateAssetGroup(g, req.HostIDs, req.UserIDs); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -100,7 +101,7 @@ func (a *assetGroup) UpdateAssetGroup(c *gin.Context) {
 func (a *assetGroup) GetAssetGroupList(c *gin.Context) {
 	list, err := assetGroupService.GetAssetGroupList()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)

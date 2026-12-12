@@ -3,9 +3,9 @@ package service
 import (
 	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
@@ -18,7 +18,7 @@ const (
 )
 
 // CredCredentialService 凭据保险库服务
-type CredCredentialService struct{}
+type CredCredentialService struct{ serviceBase }
 
 // validateCredential 凭据校验（纯逻辑）
 func validateCredential(c *model.CredCredential, secret string) error {
@@ -41,12 +41,12 @@ func (s *CredCredentialService) CreateCredential(c *model.CredCredential, secret
 	}
 	cipherText, err := crypto.Encrypt(secret)
 	if err != nil {
-		return fmt.Errorf("凭据加密失败: %w", err)
+		return errx.Wrap(ErrCodeAssetStore, "凭据加密失败", err)
 	}
 	c.Cipher = cipherText
 	c.SecretLast4 = crypto.Last4(secret)
-	if err := global.GVA_DB.Create(c).Error; err != nil {
-		return fmt.Errorf("创建凭据失败: %w", err)
+	if err := s.repo.CreateCredCredential(s.dbh(), c); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "创建凭据失败", err)
 	}
 	return nil
 }
@@ -67,57 +67,61 @@ func (s *CredCredentialService) UpdateCredential(c *model.CredCredential, secret
 	if secret != "" {
 		cipherText, err := crypto.Encrypt(secret)
 		if err != nil {
-			return fmt.Errorf("凭据加密失败: %w", err)
+			return errx.Wrap(ErrCodeAssetStore, "凭据加密失败", err)
 		}
 		updates["cipher"] = cipherText
 		updates["secret_last4"] = crypto.Last4(secret)
 	}
-	if err := global.GVA_DB.Model(&model.CredCredential{}).Where("id = ?", c.ID).Updates(updates).Error; err != nil {
-		return fmt.Errorf("更新凭据失败: %w", err)
+	if err := s.repo.UpdateCredCredentialColumns(s.dbh(), c.ID, updates); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "更新凭据失败", err)
 	}
 	return nil
 }
 
 // DeleteCredential 删除凭据（被引用时拒绝）
 func (s *CredCredentialService) DeleteCredential(id uint) error {
-	var cred model.CredCredential
-	if err := global.GVA_DB.First(&cred, id).Error; err != nil {
-		return fmt.Errorf("查询凭据失败: %w", err)
+	cred, err := s.repo.FindCredCredentialByID(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询凭据失败", err)
 	}
 	if cred.RefCount > 0 {
 		return newServiceErr(ErrCodeCredInUse, fmt.Sprintf("凭据「%s」被引用 %d 次，请先解除引用", cred.Name, cred.RefCount))
 	}
-	return global.GVA_DB.Delete(&cred).Error
+	if err := s.repo.DeleteCredCredential(s.dbh(), cred); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "删除凭据失败", err)
+	}
+	return nil
 }
 
 // GetCredentialList 凭据列表（密文与明文均不返回，模型 Cipher 已 json:"-"）
 func (s *CredCredentialService) GetCredentialList(keyword string) (list []*model.CredCredential, err error) {
-	db := global.GVA_DB.Model(&model.CredCredential{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR username LIKE ? OR remark LIKE ?", kw, kw, kw)
+	list, err = s.repo.CredCredentialList(s.dbh(), keyword)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询凭据列表失败", err)
 	}
-	err = db.Order("id DESC").Find(&list).Error
 	return list, err
 }
 
 // GetPlaintext 取凭据明文（仅服务端内部使用：SSH 采集/容器接入等；不经过 HTTP 响应）
 func (s *CredCredentialService) GetPlaintext(id uint) (plaintext, credType, username string, err error) {
-	var cred model.CredCredential
-	if err = global.GVA_DB.First(&cred, id).Error; err != nil {
-		return "", "", "", err
+	var cred *model.CredCredential
+	cred, err = s.repo.FindCredCredentialByID(s.dbh(), id)
+	if err != nil {
+		return "", "", "", errx.Wrap(ErrCodeAssetStore, "查询凭据失败", err)
 	}
 	plaintext, err = crypto.Decrypt(cred.Cipher)
+	if err != nil {
+		return "", cred.Type, cred.Username, errx.Wrap(ErrCodeAssetStore, "凭据解密失败", err)
+	}
 	return plaintext, cred.Type, cred.Username, err
 }
 
 // IncrRefCount / DecrRefCount 引用计数维护（引用方创建/删除绑定关系时调用）
+// 跨插件契约方法（monitor/pipeline/term/container/job 经事务 tx 调用），错误原样返回不入 errx 链
 func (s *CredCredentialService) IncrRefCount(tx *gorm.DB, id uint) error {
-	return tx.Model(&model.CredCredential{}).Where("id = ?", id).
-		UpdateColumn("ref_count", gorm.Expr("ref_count + 1")).Error
+	return s.repo.IncrCredRefCount(tx, id)
 }
 
 func (s *CredCredentialService) DecrRefCount(tx *gorm.DB, id uint) error {
-	return tx.Model(&model.CredCredential{}).Where("id = ? AND ref_count > 0", id).
-		UpdateColumn("ref_count", gorm.Expr("ref_count - 1")).Error
+	return s.repo.DecrCredRefCount(tx, id)
 }

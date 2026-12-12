@@ -6,6 +6,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // asset 插件错误码补充（云同步）
@@ -28,10 +29,10 @@ func (s *AssetHostService) SyncFromAliyunECS(credentialID uint, region, operator
 	if region == "" {
 		return nil, newServiceErr(ErrCodeSyncRegionEmpty, "请填写地域（RegionId，如 cn-beijing）")
 	}
-	credSvc := new(CredCredentialService)
+	credSvc := &CredCredentialService{s.serviceBase}
 	accessKeySecret, credType, accessKeyID, err := credSvc.GetPlaintext(credentialID)
 	if err != nil {
-		return nil, fmt.Errorf("凭据读取失败: %w", err)
+		return nil, errx.Wrap(ErrCodeAssetStore, "凭据读取失败", err)
 	}
 	if credType != model.CredTypeCloudAK {
 		return nil, newServiceErr(ErrCodeSyncCredInvalid, "同步需要云平台 AccessKey 类型凭据")
@@ -43,6 +44,7 @@ func (s *AssetHostService) SyncFromAliyunECS(credentialID uint, region, operator
 		return nil, err
 	}
 
+	db := s.dbh()
 	res := &ECSSyncResult{Total: len(instances)}
 	// 预取 SN→存量主机与 IP 占用（含软删行，唯一索引对二者都生效）：
 	// 原逐实例 First+Updates 的 N+1，且更新 ip 不查占用——命中唯一索引冲突时整台进 Failed
@@ -55,8 +57,8 @@ func (s *AssetHostService) SyncFromAliyunECS(credentialID uint, region, operator
 	existingBySN := map[string]model.AssetHost{}
 	ipOwner := map[string]uint{} // ip → 持有主机 ID（含软删行）
 	if len(snSet) > 0 {
-		var rows []model.AssetHost
-		if err := global.GVA_DB.Unscoped().Where("sn IN ?", snSet).Find(&rows).Error; err == nil {
+		// 预取失败按无存量处理（全部走新建分支），同步不因此中止，故沿用原 err==nil 守卫忽略错误
+		if rows, err := s.repo.FindHostsBySNs(db, snSet); err == nil {
 			for i := range rows {
 				if rows[i].DeletedAt.Time.IsZero() {
 					existingBySN[rows[i].SN] = rows[i]
@@ -67,8 +69,8 @@ func (s *AssetHostService) SyncFromAliyunECS(credentialID uint, region, operator
 			}
 		}
 	}
-	var allHosts []model.AssetHost
-	global.GVA_DB.Unscoped().Select("id, ip").Where("ip <> ''").Find(&allHosts)
+	// 预取失败仅占用表不全（可能漏判 IP 冲突），不影响同步主流程结果，故保持忽略
+	allHosts, _ := s.repo.ListHostIPRows(db)
 	for i := range allHosts {
 		ipOwner[allHosts[i].IP] = allHosts[i].ID
 	}
@@ -97,6 +99,7 @@ func (s *AssetHostService) upsertFromECS(it ecsInstance, operator string,
 	if hostname == "" {
 		hostname = it.InstanceID
 	}
+	db := s.dbh()
 	exist, found := existingBySN[it.InstanceID]
 	switch {
 	case found:
@@ -118,10 +121,10 @@ func (s *AssetHostService) upsertFromECS(it ecsInstance, operator string,
 			updates["ip"] = it.InnerIP
 			ipOwner[it.InnerIP] = exist.ID
 		}
-		if err := global.GVA_DB.Model(&model.AssetHost{}).Where("id = ?", exist.ID).Updates(updates).Error; err != nil {
-			return false, err
+		if err := s.repo.UpdateHostColumnsByMap(db, exist.ID, updates); err != nil {
+			return false, errx.Wrap(ErrCodeAssetStore, "更新主机失败", err)
 		}
-		recordHostHistory(global.GVA_DB, exist.ID, model.HostHistoryUpdate,
+		recordHostHistory(db, exist.ID, model.HostHistoryUpdate,
 			map[string]any{"action": "阿里云ECS同步", "instanceId": it.InstanceID}, operator)
 		return false, nil
 	default: // 按 SN 未找到 → 新建
@@ -147,11 +150,11 @@ func (s *AssetHostService) upsertFromECS(it ecsInstance, operator string,
 		if owner, taken := ipOwner[h.IP]; taken {
 			return false, fmt.Errorf("内网IP %s 已被主机 id=%d 占用，无法导入", h.IP, owner)
 		}
-		if err := global.GVA_DB.Create(h).Error; err != nil {
-			return false, err
+		if err := s.repo.CreateHost(db, h); err != nil {
+			return false, errx.Wrap(ErrCodeAssetStore, "创建主机失败", err)
 		}
 		ipOwner[h.IP] = h.ID
-		recordHostHistory(global.GVA_DB, h.ID, model.HostHistoryCreate,
+		recordHostHistory(db, h.ID, model.HostHistoryCreate,
 			map[string]any{"action": "阿里云ECS同步", "instanceId": it.InstanceID}, operator)
 		return true, nil
 	}

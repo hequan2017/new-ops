@@ -6,6 +6,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 type assetRoom struct{}
@@ -26,7 +27,7 @@ func (a *assetRoom) CreateAssetRoom(c *gin.Context) {
 		return
 	}
 	if err := assetRoomService.CreateAssetRoom(&r); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -48,7 +49,7 @@ func (a *assetRoom) DeleteAssetRoom(c *gin.Context) {
 		return
 	}
 	if err := assetRoomService.DeleteAssetRoom(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -70,7 +71,7 @@ func (a *assetRoom) UpdateAssetRoom(c *gin.Context) {
 		return
 	}
 	if err := assetRoomService.UpdateAssetRoom(&r); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -87,7 +88,7 @@ func (a *assetRoom) UpdateAssetRoom(c *gin.Context) {
 func (a *assetRoom) GetAssetRoomList(c *gin.Context) {
 	list, err := assetRoomService.GetAssetRoomList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)
@@ -111,7 +112,7 @@ func (a *assetRack) CreateAssetRack(c *gin.Context) {
 		return
 	}
 	if err := assetRackService.CreateAssetRack(&r); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -133,7 +134,7 @@ func (a *assetRack) DeleteAssetRack(c *gin.Context) {
 		return
 	}
 	if err := assetRackService.DeleteAssetRack(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -155,7 +156,7 @@ func (a *assetRack) UpdateAssetRack(c *gin.Context) {
 		return
 	}
 	if err := assetRackService.UpdateAssetRack(&r); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -177,7 +178,7 @@ func (a *assetRack) GetAssetRackList(c *gin.Context) {
 	}
 	list, err := assetRackService.GetAssetRackList(roomId)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)

@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/asset/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
 // AssetHostService 主机资产服务
-type AssetHostService struct{}
+type AssetHostService struct{ serviceBase }
 
 // CreateAssetHost 创建主机资产（校验 + IP 唯一性 + 产品线关联 + 变更历史）
 func (s *AssetHostService) CreateAssetHost(h *model.AssetHost, operator string) error {
@@ -23,18 +24,22 @@ func (s *AssetHostService) CreateAssetHost(h *model.AssetHost, operator string) 
 		return err
 	}
 	h.SSHFP = "" // 指纹仅经 SSH 链路 TOFU 录入，不接受创建请求预置
-	// 同 IP 存在软删除行时先物理清理，避免唯一索引冲突（该 IP 视为已释放）
-	global.GVA_DB.Unscoped().
-		Where("ip = ? AND deleted_at IS NOT NULL", h.IP).
-		Delete(&model.AssetHost{})
-	var count int64
-	global.GVA_DB.Model(&model.AssetHost{}).Where("ip = ?", h.IP).Count(&count)
+	db := s.dbh()
+	// 同 IP 存在软删除行时先物理清理，避免唯一索引冲突（该 IP 视为已释放）；
+	// 清理失败会让后续主写入撞唯一索引，故不再丢弃错误
+	if err := s.repo.PurgeDeletedHostByIP(db, h.IP); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "清理同IP已删除行失败", err)
+	}
+	count, err := s.repo.CountHostByIP(db, h.IP)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询IP是否已存在失败", err)
+	}
 	if count > 0 {
 		return newServiceErr(ErrCodeIPDuplicate, fmt.Sprintf("内网IP已存在: %s", h.IP))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(h).Error; err != nil {
-			return fmt.Errorf("创建主机失败: %w", err)
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateHost(tx, h); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "创建主机失败", err)
 		}
 		if err := s.replaceProductLines(tx, h); err != nil {
 			return err
@@ -46,21 +51,21 @@ func (s *AssetHostService) CreateAssetHost(h *model.AssetHost, operator string) 
 
 // DeleteAssetHost 删除主机资产（软删除，联动清理产品线关联 + 变更历史）
 func (s *AssetHostService) DeleteAssetHost(id uint, operator string) error {
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var host model.AssetHost
-		if err := tx.First(&host, id).Error; err != nil {
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		host, err := s.repo.FindHostByID(tx, id)
+		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
-			return err
+			return errx.Wrap(ErrCodeAssetStore, "查询主机失败", err)
 		}
-		if err := tx.Model(&host).Association("ProductLines").Clear(); err != nil {
-			return fmt.Errorf("清理产品线关联失败: %w", err)
+		if err := s.repo.ClearHostProductLines(tx, host); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "清理产品线关联失败", err)
 		}
-		if err := tx.Delete(&host).Error; err != nil {
-			return fmt.Errorf("删除主机失败: %w", err)
+		if err := s.repo.DeleteHost(tx, host); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "删除主机失败", err)
 		}
-		recordHostHistory(tx, host.ID, model.HostHistoryDelete, host, operator)
+		recordHostHistory(tx, host.ID, model.HostHistoryDelete, *host, operator)
 		return nil
 	})
 }
@@ -70,11 +75,11 @@ func (s *AssetHostService) DeleteAssetHostByIds(ids []uint, operator string) err
 	if len(ids) == 0 {
 		return nil
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var hosts []model.AssetHost
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
 		// 软删除/不存在的主机自然排除（与逐台 First+跳过语义一致）
-		if err := tx.Find(&hosts, ids).Error; err != nil {
-			return err
+		hosts, err := s.repo.FindHostsByIDs(tx, ids)
+		if err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "查询主机失败", err)
 		}
 		if len(hosts) == 0 {
 			return nil
@@ -83,11 +88,11 @@ func (s *AssetHostService) DeleteAssetHostByIds(ids []uint, operator string) err
 		for _, h := range hosts {
 			foundIDs = append(foundIDs, h.ID)
 		}
-		if err := tx.Exec("DELETE FROM asset_host_product_lines WHERE asset_host_id IN ?", foundIDs).Error; err != nil {
-			return err
+		if err := s.repo.DeleteHostProductLines(tx, foundIDs); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "清理产品线关联失败", err)
 		}
-		if err := tx.Delete(&model.AssetHost{}, foundIDs).Error; err != nil {
-			return err
+		if err := s.repo.DeleteHostsByIDs(tx, foundIDs); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "删除主机失败", err)
 		}
 		for _, h := range hosts {
 			recordHostHistory(tx, h.ID, model.HostHistoryDelete, h, operator)
@@ -104,21 +109,22 @@ func (s *AssetHostService) UpdateAssetHost(h *model.AssetHost, operator string) 
 	if err := s.validateJumpTarget(h.JumpHostID); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.AssetHost{}).Where("ip = ? AND id <> ?", h.IP, h.ID).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountHostByIPExcludeID(db, h.IP, h.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询IP占用失败", err)
+	}
 	if count > 0 {
 		return newServiceErr(ErrCodeIPDuplicate, fmt.Sprintf("内网IP已被其他资产占用: %s", h.IP))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
 		// ssh_fp 不经通用 CRUD 修改（仅 SSH 链路 TOFU 录入，防请求伪造绕过校验）
-		if err := tx.Model(&model.AssetHost{}).Where("id = ?", h.ID).
-			Omit("ProductLines", "ssh_fp").Updates(h).Error; err != nil {
-			return err
+		if err := s.repo.UpdateHostColumns(tx, h); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "更新主机失败", err)
 		}
 		// 指针零值 GORM Updates 会跳过，显式写入保证「取消跳板机」生效
-		if err := tx.Model(&model.AssetHost{}).Where("id = ?", h.ID).
-			Update("jump_host_id", h.JumpHostID).Error; err != nil {
-			return err
+		if err := s.repo.UpdateHostJumpHost(tx, h.ID, h.JumpHostID); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "更新跳板机字段失败", err)
 		}
 		if err := s.replaceProductLines(tx, h); err != nil {
 			return err
@@ -133,8 +139,10 @@ func (s *AssetHostService) validateJumpTarget(jumpHostID *uint) error {
 	if jumpHostID == nil || *jumpHostID == 0 {
 		return nil
 	}
-	var count int64
-	global.GVA_DB.Model(&model.AssetHost{}).Where("id = ?", *jumpHostID).Count(&count)
+	count, err := s.repo.CountHostByID(s.dbh(), *jumpHostID)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询跳板机失败", err)
+	}
 	if count == 0 {
 		return newServiceErr(ErrCodeJumpHostInvalid, fmt.Sprintf("跳板机不存在(id=%d)", *jumpHostID))
 	}
@@ -143,9 +151,11 @@ func (s *AssetHostService) validateJumpTarget(jumpHostID *uint) error {
 
 // GetAssetHost 根据 ID 获取主机资产（含机房/机柜/产品线）
 func (s *AssetHostService) GetAssetHost(id uint) (h *model.AssetHost, err error) {
-	h = &model.AssetHost{}
-	err = global.GVA_DB.Preload("Room").Preload("Rack").Preload("ProductLines").First(h, id).Error
-	return h, err
+	h, err = s.repo.FindHostDetailByID(s.dbh(), id)
+	if err != nil {
+		return h, errx.Wrap(ErrCodeAssetStore, "查询主机失败", err)
+	}
+	return h, nil
 }
 
 // CheckHostInScope 单机数据权限校验：888 放行；其他用户仅可访问其资产组内主机
@@ -197,7 +207,7 @@ func resolveHostSort(sortField, sortOrder string) (column, order string) {
 // 过滤：keyword（主机名/IP/SN/负责人模糊）、status、roomId、productLineId、数据权限 scope；
 // 排序：sortField/sortOrder 白名单解析（见 resolveHostSort），默认 id 倒序
 func (s *AssetHostService) GetAssetHostList(info request.PageInfo, status string, roomID, productLineID *uint, scope *HostUserScope, sortField, sortOrder string) (list []*model.AssetHost, total int64, err error) {
-	db := global.GVA_DB.Model(&model.AssetHost{})
+	var scopeIDs []uint
 	if scope != nil && !scope.IsSuperAdmin {
 		ids, err := new(AssetGroupService).GetUserAuthorizedHostIDs(scope.UserID)
 		if err != nil {
@@ -206,29 +216,23 @@ func (s *AssetHostService) GetAssetHostList(info request.PageInfo, status string
 		if len(ids) == 0 {
 			return []*model.AssetHost{}, 0, nil
 		}
-		db = db.Where("id IN ?", ids)
-	}
-	if info.Keyword != "" {
-		kw := "%" + info.Keyword + "%"
-		db = db.Where("hostname LIKE ? OR ip LIKE ? OR sn LIKE ? OR owner LIKE ?", kw, kw, kw, kw)
-	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	if roomID != nil && *roomID > 0 {
-		db = db.Where("room_id = ?", *roomID)
-	}
-	if productLineID != nil && *productLineID > 0 {
-		db = db.Joins("JOIN asset_host_product_lines ON asset_host_product_lines.asset_host_id = asset_hosts.id").
-			Where("asset_host_product_lines.asset_product_line_id = ?", *productLineID)
-	}
-	if err = db.Count(&total).Error; err != nil {
-		return nil, 0, err
+		scopeIDs = ids
 	}
 	sortColumn, sortDir := resolveHostSort(sortField, sortOrder)
-	err = db.Scopes(info.Paginate()).Preload("Room").Preload("Rack").Preload("ProductLines").
-		Order(sortColumn + " " + sortDir).Find(&list).Error
-	return list, total, err
+	list, total, err = s.repo.AssetHostPage(s.dbh(), repo.HostListFilter{
+		ScopeIDs:      scopeIDs,
+		Keyword:       info.Keyword,
+		Status:        status,
+		RoomID:        roomID,
+		ProductLineID: productLineID,
+		SortColumn:    sortColumn,
+		SortOrder:     sortDir,
+		Paginate:      info.Paginate(),
+	})
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeAssetStore, "查询主机列表失败", err)
+	}
+	return list, total, nil
 }
 
 // RecordHostFingerprint TOFU 录入主机 SSH 公钥指纹（仅当前值为空时写入，已有值不覆盖；
@@ -237,14 +241,13 @@ func (s *AssetHostService) RecordHostFingerprint(hostID uint, fingerprint, opera
 	if fingerprint == "" {
 		return nil
 	}
-	res := global.GVA_DB.Model(&model.AssetHost{}).
-		Where("id = ? AND (ssh_fp IS NULL OR ssh_fp = '')", hostID).
-		Update("ssh_fp", fingerprint)
-	if res.Error != nil {
-		return res.Error
+	db := s.dbh()
+	affected, err := s.repo.UpdateHostSSHFPIfEmpty(db, hostID, fingerprint)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "写入SSH指纹失败", err)
 	}
-	if res.RowsAffected > 0 {
-		recordHostHistory(global.GVA_DB, hostID, model.HostHistoryUpdate,
+	if affected > 0 {
+		recordHostHistory(db, hostID, model.HostHistoryUpdate,
 			map[string]any{"action": "TOFU录入SSH指纹", "ssh_fp": fingerprint}, operator)
 	}
 	return nil
@@ -253,8 +256,8 @@ func (s *AssetHostService) RecordHostFingerprint(hostID uint, fingerprint, opera
 // replaceProductLines 重写主机-产品线关联（按传入 ProductLines 的 ID）
 func (s *AssetHostService) replaceProductLines(tx *gorm.DB, h *model.AssetHost) error {
 	if len(h.ProductLines) == 0 {
-		if err := tx.Model(h).Association("ProductLines").Clear(); err != nil {
-			return err
+		if err := s.repo.ClearHostProductLines(tx, h); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "清理产品线关联失败", err)
 		}
 		return nil
 	}
@@ -262,9 +265,12 @@ func (s *AssetHostService) replaceProductLines(tx *gorm.DB, h *model.AssetHost) 
 	for _, pl := range h.ProductLines {
 		ids = append(ids, pl.ID)
 	}
-	var lines []model.AssetProductLine
-	if err := tx.Find(&lines, ids).Error; err != nil {
-		return err
+	lines, err := s.repo.FindProductLinesByIDs(tx, ids)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询产品线失败", err)
 	}
-	return tx.Model(h).Association("ProductLines").Replace(&lines)
+	if err := s.repo.ReplaceHostProductLines(tx, h, lines); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "重写产品线关联失败", err)
+	}
+	return nil
 }

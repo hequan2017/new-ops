@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -90,12 +90,13 @@ func (s *AssetHostService) ImportAssetHosts(file io.Reader, operator string) (re
 	}
 	existingByIP := map[string]model.AssetHost{}
 	if len(ips) > 0 {
-		var existing []model.AssetHost
-		if err := global.GVA_DB.Unscoped().Where("ip IN ?", ips).Find(&existing).Error; err == nil {
-			for i := range existing {
-				if existing[i].DeletedAt.Time.IsZero() { // 活行才算"已存在"；软删行走创建（CreateAssetHost 会先物理清理）
-					existingByIP[existing[i].IP] = existing[i]
-				}
+		existing, err := s.repo.FindHostsByIPs(s.dbh(), ips)
+		if err != nil {
+			return res, errx.Wrap(ErrCodeAssetStore, "预取已存在主机失败", err)
+		}
+		for i := range existing {
+			if existing[i].DeletedAt.Time.IsZero() { // 活行才算"已存在"；软删行走创建（CreateAssetHost 会先物理清理）
+				existingByIP[existing[i].IP] = existing[i]
 			}
 		}
 	}

@@ -3,9 +3,11 @@ package service
 import (
 	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/asset/model"
 	"gorm.io/gorm"
+
+	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/asset/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // asset 插件错误码补充（资产组）
@@ -15,7 +17,7 @@ const (
 )
 
 // AssetGroupService 资产组服务（数据权限单元）
-type AssetGroupService struct{}
+type AssetGroupService struct{ serviceBase }
 
 // validateGroup 资产组校验（纯逻辑）
 func validateGroup(g *model.AssetGroup) error {
@@ -30,14 +32,16 @@ func (s *AssetGroupService) CreateAssetGroup(g *model.AssetGroup, hostIDs, userI
 	if err := validateGroup(g); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.AssetGroup{}).Where("name = ?", g.Name).Count(&count)
+	count, err := s.repo.GroupCountByName(s.dbh(), g.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询资产组重名计数失败", err)
+	}
 	if count > 0 {
 		return newServiceErr(ErrCodeGroupDuplicate, fmt.Sprintf("资产组已存在: %s", g.Name))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(g).Error; err != nil {
-			return fmt.Errorf("创建资产组失败: %w", err)
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateGroup(tx, g); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "创建资产组失败", err)
 		}
 		return s.replaceGroupRelations(tx, g.ID, hostIDs, userIDs)
 	})
@@ -45,15 +49,15 @@ func (s *AssetGroupService) CreateAssetGroup(g *model.AssetGroup, hostIDs, userI
 
 // DeleteAssetGroup 删除资产组（联动清理关联）
 func (s *AssetGroupService) DeleteAssetGroup(id uint) error {
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("group_id = ?", id).Delete(&model.AssetGroupHost{}).Error; err != nil {
-			return fmt.Errorf("清理资产组主机关联失败: %w", err)
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteGroupHostsByGroup(tx, id); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "清理资产组主机关联失败", err)
 		}
-		if err := tx.Where("group_id = ?", id).Delete(&model.AssetGroupUser{}).Error; err != nil {
-			return fmt.Errorf("清理资产组用户关联失败: %w", err)
+		if err := s.repo.DeleteGroupUsersByGroup(tx, id); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "清理资产组用户关联失败", err)
 		}
-		if err := tx.Delete(&model.AssetGroup{}, id).Error; err != nil {
-			return fmt.Errorf("删除资产组失败: %w", err)
+		if err := s.repo.DeleteGroup(tx, id); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "删除资产组失败", err)
 		}
 		return nil
 	})
@@ -64,17 +68,19 @@ func (s *AssetGroupService) UpdateAssetGroup(g *model.AssetGroup, hostIDs, userI
 	if err := validateGroup(g); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.AssetGroup{}).Where("name = ? AND id <> ?", g.Name, g.ID).Count(&count)
+	count, err := s.repo.GroupCountByNameExcludeID(s.dbh(), g.ID, g.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "查询资产组重名计数失败", err)
+	}
 	if count > 0 {
 		return newServiceErr(ErrCodeGroupDuplicate, fmt.Sprintf("资产组已存在: %s", g.Name))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.AssetGroup{}).Where("id = ?", g.ID).Omit("ID").Updates(map[string]any{
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.UpdateGroupColumns(tx, g.ID, map[string]any{
 			"name":  g.Name,
 			"notes": g.Notes,
-		}).Error; err != nil {
-			return fmt.Errorf("更新资产组失败: %w", err)
+		}); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "更新资产组失败", err)
 		}
 		return s.replaceGroupRelations(tx, g.ID, hostIDs, userIDs)
 	})
@@ -82,20 +88,20 @@ func (s *AssetGroupService) UpdateAssetGroup(g *model.AssetGroup, hostIDs, userI
 
 // replaceGroupRelations 重写资产组的主机与用户关联
 func (s *AssetGroupService) replaceGroupRelations(tx *gorm.DB, groupID uint, hostIDs, userIDs []uint) error {
-	if err := tx.Where("group_id = ?", groupID).Delete(&model.AssetGroupHost{}).Error; err != nil {
-		return err
+	if err := s.repo.DeleteGroupHostsByGroup(tx, groupID); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "清理资产组主机关联失败", err)
 	}
-	if err := tx.Where("group_id = ?", groupID).Delete(&model.AssetGroupUser{}).Error; err != nil {
-		return err
+	if err := s.repo.DeleteGroupUsersByGroup(tx, groupID); err != nil {
+		return errx.Wrap(ErrCodeAssetStore, "清理资产组用户关联失败", err)
 	}
 	for _, hid := range hostIDs {
-		if err := tx.Create(&model.AssetGroupHost{GroupID: groupID, HostID: hid}).Error; err != nil {
-			return err
+		if err := s.repo.CreateGroupHost(tx, &model.AssetGroupHost{GroupID: groupID, HostID: hid}); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "写入资产组主机关联失败", err)
 		}
 	}
 	for _, uid := range userIDs {
-		if err := tx.Create(&model.AssetGroupUser{GroupID: groupID, UserID: uid}).Error; err != nil {
-			return err
+		if err := s.repo.CreateGroupUser(tx, &model.AssetGroupUser{GroupID: groupID, UserID: uid}); err != nil {
+			return errx.Wrap(ErrCodeAssetStore, "写入资产组用户关联失败", err)
 		}
 	}
 	return nil
@@ -110,12 +116,8 @@ type AssetGroupWithRelations struct {
 	UserNum int64  `json:"userNum"`
 }
 
-// groupMappingRows 关联行（扫描用）
-type groupMappingRow struct {
-	GroupID uint
-	HostID  uint
-	UserID  uint
-}
+// groupMappingRow 关联行（扫描用；与 repo 扫描行同型的别名，扫描结果直接喂给下方纯函数）
+type groupMappingRow = repo.GroupMappingRow
 
 // groupHostIDsByGroup 把组-主机行按组聚合（纯逻辑：优化前为每组一次 Pluck 的 N+1）
 func groupHostIDsByGroup(rows []groupMappingRow) map[uint][]uint {
@@ -137,16 +139,16 @@ func groupUserIDsByGroup(rows []groupMappingRow) map[uint][]uint {
 
 // GetAssetGroupList 资产组全量列表（含关联 ID 与计数；两次批量查询消除 N+1）
 func (s *AssetGroupService) GetAssetGroupList() (list []*AssetGroupWithRelations, err error) {
-	var groups []model.AssetGroup
-	if err = global.GVA_DB.Order("id DESC").Find(&groups).Error; err != nil {
-		return nil, err
+	groups, err := s.repo.GroupList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询资产组列表失败", err)
 	}
 	var hostRows, userRows []groupMappingRow
-	if err = global.GVA_DB.Model(&model.AssetGroupHost{}).Select("group_id, host_id").Find(&hostRows).Error; err != nil {
-		return nil, err
+	if err = s.repo.GroupHostRows(s.dbh(), &hostRows); err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询资产组主机关联失败", err)
 	}
-	if err = global.GVA_DB.Model(&model.AssetGroupUser{}).Select("group_id, user_id").Find(&userRows).Error; err != nil {
-		return nil, err
+	if err = s.repo.GroupUserRows(s.dbh(), &userRows); err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询资产组用户关联失败", err)
 	}
 	hostIndex := groupHostIDsByGroup(hostRows)
 	userIndex := groupUserIDsByGroup(userRows)
@@ -169,11 +171,9 @@ func (s *AssetGroupService) GetAssetGroupList() (list []*AssetGroupWithRelations
 
 // GetAssetGroupUserIDs 查询用户所属资产组绑定的全部主机 ID（数据权限过滤用）
 func (s *AssetGroupService) GetUserAuthorizedHostIDs(userID uint) ([]uint, error) {
-	ids := []uint{}
-	err := global.GVA_DB.
-		Table("asset_group_hosts").
-		Joins("JOIN asset_group_users ON asset_group_users.group_id = asset_group_hosts.group_id").
-		Where("asset_group_users.user_id = ?", userID).
-		Distinct().Pluck("asset_group_hosts.host_id", &ids).Error
-	return ids, err
+	ids, err := s.repo.AuthorizedHostIDsByUser(s.dbh(), userID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeAssetStore, "查询用户授权主机失败", err)
+	}
+	return ids, nil
 }

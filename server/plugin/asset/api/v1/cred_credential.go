@@ -6,6 +6,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/asset/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 type credCredential struct{}
@@ -35,7 +36,7 @@ func (a *credCredential) CreateCredential(c *gin.Context) {
 		Name: req.Name, Type: req.Type, Username: req.Username, Remark: req.Remark,
 	}
 	if err := credCredentialService.CreateCredential(cred, req.Secret); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -57,7 +58,7 @@ func (a *credCredential) DeleteCredential(c *gin.Context) {
 		return
 	}
 	if err := credCredentialService.DeleteCredential(uint(req.ID)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -89,7 +90,7 @@ func (a *credCredential) UpdateCredential(c *gin.Context) {
 	}
 	cred.ID = req.ID
 	if err := credCredentialService.UpdateCredential(cred, req.Secret); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -106,7 +107,7 @@ func (a *credCredential) UpdateCredential(c *gin.Context) {
 func (a *credCredential) GetCredentialList(c *gin.Context) {
 	list, err := credCredentialService.GetCredentialList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)
