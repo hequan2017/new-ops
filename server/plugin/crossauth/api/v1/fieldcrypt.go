@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // fieldCryptReq 字段加解密请求
@@ -35,7 +36,7 @@ func (a *CrossauthApi) EncryptCaField(c *gin.Context) {
 	}
 	out, err := service.CaApp.EncryptCaField(in.Algorithm, []byte(in.Plaintext))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "加密失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"cipher": out, "algorithm": in.Algorithm}, "加密成功", c)
@@ -58,7 +59,7 @@ func (a *CrossauthApi) DecryptCaField(c *gin.Context) {
 	}
 	out, err := service.CaApp.DecryptCaField(in.Algorithm, in.HexText)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "解密失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"plaintext": string(out)}, "解密成功", c)

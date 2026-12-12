@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -35,7 +35,7 @@ func ticketExpired(now, expiredAt int64) bool {
 func buildSsoRedirect(callbackUrl, ticket, appKey string) (string, error) {
 	u, err := url.Parse(callbackUrl)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("[%d]回调地址须为合法 http(s) URL", ErrCodeCaSsoParam)
+		return "", errx.New(ErrCodeCaSsoParam, "回调地址须为合法 http(s) URL")
 	}
 	q := u.Query()
 	q.Set("ticket", ticket)
@@ -47,26 +47,26 @@ func buildSsoRedirect(callbackUrl, ticket, appKey string) (string, error) {
 // IssueCaSsoTicket 签发一次性票据
 func (s *CaService) IssueCaSsoTicket(appKey, userName string) (*model.CaSsoTicket, string, error) {
 	if strings.TrimSpace(appKey) == "" || strings.TrimSpace(userName) == "" {
-		return nil, "", fmt.Errorf("[%d]应用标识与用户必填", ErrCodeCaSsoParam)
+		return nil, "", errx.New(ErrCodeCaSsoParam, "应用标识与用户必填")
 	}
-	var app model.CaSsoApp
-	if err := global.GVA_DB.Where("app_key = ?", appKey).First(&app).Error; err != nil {
-		return nil, "", fmt.Errorf("[%d]应用未注册: %s", ErrCodeCaSsoNotFound, appKey)
+	app, err := s.repo.FindCaSsoAppByKey(s.dbh(), appKey)
+	if err != nil {
+		return nil, "", errx.New(ErrCodeCaSsoNotFound, fmt.Sprintf("应用未注册: %s", appKey))
 	}
 	if app.Status != "启用" {
-		return nil, "", fmt.Errorf("[%d]应用已停用: %s", ErrCodeCaSsoParam, appKey)
+		return nil, "", errx.New(ErrCodeCaSsoParam, fmt.Sprintf("应用已停用: %s", appKey))
 	}
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, "", err
+		return nil, "", errx.Wrap(ErrCodeCaStore, "生成票据随机数失败", err)
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d", hex.EncodeToString(nonce), appKey, userName, time.Now().UnixNano())))
 	ticket := &model.CaSsoTicket{
 		Ticket: hex.EncodeToString(sum[:]), AppKey: appKey, UserName: userName,
 		ExpiredAt: time.Now().Unix() + CaTicketTTL,
 	}
-	if err := global.GVA_DB.Create(ticket).Error; err != nil {
-		return nil, "", err
+	if err := s.repo.CreateCaSsoTicket(s.dbh(), ticket); err != nil {
+		return nil, "", errx.Wrap(ErrCodeCaStore, "票据落库失败", err)
 	}
 	redirect, err := buildSsoRedirect(app.CallbackUrl, ticket.Ticket, appKey)
 	if err != nil {
@@ -78,34 +78,34 @@ func (s *CaService) IssueCaSsoTicket(appKey, userName string) (*model.CaSsoTicke
 // RedeemCaSsoTicket 换取票据（防重放）
 func (s *CaService) RedeemCaSsoTicket(ticketStr, appKey string) (*model.CaSsoTicket, error) {
 	if strings.TrimSpace(ticketStr) == "" {
-		return nil, fmt.Errorf("[%d]票据必填", ErrCodeCaSsoParam)
+		return nil, errx.New(ErrCodeCaSsoParam, "票据必填")
 	}
-	var ticket model.CaSsoTicket
-	if err := global.GVA_DB.Where("ticket = ?", ticketStr).First(&ticket).Error; err != nil {
-		return nil, fmt.Errorf("[%d]票据不存在", ErrCodeCaSsoNotFound)
+	ticket, err := s.repo.FindCaSsoTicket(s.dbh(), ticketStr)
+	if err != nil {
+		return nil, errx.New(ErrCodeCaSsoNotFound, "票据不存在")
 	}
 	if ticket.Used {
-		return nil, fmt.Errorf("[%d]票据已使用（防重放拒绝）", ErrCodeCaSsoParam)
+		return nil, errx.New(ErrCodeCaSsoParam, "票据已使用（防重放拒绝）")
 	}
 	if ticketExpired(time.Now().Unix(), ticket.ExpiredAt) {
-		return nil, fmt.Errorf("[%d]票据已过期", ErrCodeCaSsoParam)
+		return nil, errx.New(ErrCodeCaSsoParam, "票据已过期")
 	}
 	if appKey != "" && ticket.AppKey != appKey {
-		return nil, fmt.Errorf("[%d]票据与应用不符", ErrCodeCaSsoParam)
+		return nil, errx.New(ErrCodeCaSsoParam, "票据与应用不符")
 	}
 	now := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
-	if err := global.GVA_DB.Model(&ticket).Updates(map[string]any{"used": true, "used_at": now}).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateCaSsoTicketColumns(s.dbh(), ticket.ID, map[string]any{"used": true, "used_at": now}); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "票据换取落库失败", err)
 	}
 	ticket.Used = true
 	ticket.UsedAt = now
-	return &ticket, nil
+	return ticket, nil
 }
 
 // SaveCaSsoApp 注册/更新应用
 func (s *CaService) SaveCaSsoApp(in *model.CaSsoApp) (*model.CaSsoApp, error) {
 	if strings.TrimSpace(in.AppName) == "" || strings.TrimSpace(in.AppKey) == "" {
-		return nil, fmt.Errorf("[%d]应用名与标识必填", ErrCodeCaSsoParam)
+		return nil, errx.New(ErrCodeCaSsoParam, "应用名与标识必填")
 	}
 	if _, err := buildSsoRedirect(in.CallbackUrl, "t", in.AppKey); err != nil {
 		return nil, err
@@ -113,24 +113,29 @@ func (s *CaService) SaveCaSsoApp(in *model.CaSsoApp) (*model.CaSsoApp, error) {
 	if in.Status == "" {
 		in.Status = "启用"
 	}
-	var exist model.CaSsoApp
-	if err := global.GVA_DB.Where("app_key = ?", in.AppKey).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	db := s.dbh()
+	exist, err := s.repo.FindCaSsoAppByKey(db, in.AppKey)
+	if err == nil {
+		if err := s.repo.UpdateCaSsoAppColumns(db, exist.ID, map[string]any{
 			"app_name": in.AppName, "callback_url": in.CallbackUrl, "status": in.Status,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "应用更新失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaSsoApp(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "应用创建失败", err)
 	}
 	return in, nil
 }
 
 // GetCaSsoApps 应用列表
 func (s *CaService) GetCaSsoApps() ([]model.CaSsoApp, error) {
-	var list []model.CaSsoApp
-	err := global.GVA_DB.Order("id ASC").Limit(100).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListCaSsoApps(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询应用列表失败", err)
+	}
+	return list, nil
 }
 
 // CleanupCaSsoTickets 过期票据清理（纯决策复用 ticketExpired，删除 已用或过期 票据）
@@ -139,15 +144,16 @@ func (s *CaService) CleanupCaSsoTickets(keepHours int) (map[string]any, error) {
 		keepHours = 24 // 已用票据默认保留 24h 供审计
 	}
 	cutoff := time.Now().Unix() - int64(keepHours)*3600
+	db := s.dbh()
 	var usedCnt, expiredCnt int64
-	global.GVA_DB.Model(&model.CaSsoTicket{}).Where("used = ?", true).Count(&usedCnt)
-	global.GVA_DB.Model(&model.CaSsoTicket{}).Where("used = ? AND expired_at < ?", false, cutoff).Count(&expiredCnt)
-	res := global.GVA_DB.Where("used = ? OR expired_at < ?", true, cutoff).Delete(&model.CaSsoTicket{})
-	if res.Error != nil {
-		return nil, res.Error
+	usedCnt, _ = s.repo.CountCaSsoTicketsUsed(db)               // 旁路：计数仅回显，失败按 0 计不阻断清理
+	expiredCnt, _ = s.repo.CountCaSsoTicketsExpired(db, cutoff) // 旁路：计数仅回显，失败按 0 计不阻断清理
+	deleted, err := s.repo.DeleteCaSsoTicketsUsedOrExpired(db, cutoff)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "票据清理失败", err)
 	}
 	return map[string]any{
-		"deleted": res.RowsAffected, "usedRemoved": usedCnt, "expiredRemoved": expiredCnt,
+		"deleted": deleted, "usedRemoved": usedCnt, "expiredRemoved": expiredCnt,
 		"keepHours": keepHours,
 	}, nil
 }
@@ -172,12 +178,14 @@ func CaSsoTicketInventory(total, used, expired int64) CaSsoTicketStats {
 // GetCaSsoTicketStats 票据存量统计
 func (s *CaService) GetCaSsoTicketStats() (*CaSsoTicketStats, error) {
 	now := time.Now().Unix()
-	var total, used, expired int64
-	if err := global.GVA_DB.Model(&model.CaSsoTicket{}).Count(&total).Error; err != nil {
-		return nil, err
+	db := s.dbh()
+	total, err := s.repo.CountCaSsoTickets(db)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询票据统计失败", err)
 	}
-	global.GVA_DB.Model(&model.CaSsoTicket{}).Where("used = ?", true).Count(&used)
-	global.GVA_DB.Model(&model.CaSsoTicket{}).Where("used = ? AND expired_at < ?", false, now).Count(&expired)
+	var used, expired int64
+	used, _ = s.repo.CountCaSsoTicketsUsed(db)            // 旁路：计数仅回显，失败按 0 计
+	expired, _ = s.repo.CountCaSsoTicketsExpired(db, now) // 旁路：计数仅回显，失败按 0 计
 	out := CaSsoTicketInventory(total, used, expired)
 	return &out, nil
 }

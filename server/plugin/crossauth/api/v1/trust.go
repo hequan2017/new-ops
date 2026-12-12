@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaTrustRule 保存规则
@@ -29,7 +30,7 @@ func (a *CrossauthApi) SaveCaTrustRule(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaTrustRule(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -50,7 +51,7 @@ func (a *CrossauthApi) DeleteCaTrustRule(c *gin.Context) {
 		return
 	}
 	if err := service.CaApp.DeleteCaTrustRule(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -67,7 +68,7 @@ func (a *CrossauthApi) DeleteCaTrustRule(c *gin.Context) {
 func (a *CrossauthApi) GetCaTrustRules(c *gin.Context) {
 	list, err := service.CaApp.GetCaTrustRules(c.Query("identity"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -96,7 +97,7 @@ func (a *CrossauthApi) CheckCaTrust(c *gin.Context) {
 	}
 	out, err := service.CaApp.CheckCaTrust(in.Identity, in.Resource)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "校验完成", c)

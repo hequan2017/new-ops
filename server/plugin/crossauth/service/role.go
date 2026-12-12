@@ -5,10 +5,9 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -18,18 +17,18 @@ const ErrCodeCaRoleParam = 2908
 func validatePermJSON(s string) error {
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(s), &probe); err != nil {
-		return fmt.Errorf("[%d]权限须为 JSON 对象: %v", ErrCodeCaRoleParam, err)
+		return errx.Wrap(ErrCodeCaRoleParam, "权限须为 JSON 对象", err)
 	}
 	raw, ok := probe["grants"]
 	if !ok {
-		return fmt.Errorf("[%d]权限 JSON 须显式含 grants 数组", ErrCodeCaRoleParam)
+		return errx.New(ErrCodeCaRoleParam, "权限 JSON 须显式含 grants 数组")
 	}
 	var grants []struct {
 		Resource string   `json:"resource"`
 		Actions  []string `json:"actions"`
 	}
 	if err := json.Unmarshal(raw, &grants); err != nil {
-		return fmt.Errorf("[%d]grants 须为数组: %v", ErrCodeCaRoleParam, err)
+		return errx.Wrap(ErrCodeCaRoleParam, "grants 须为数组", err)
 	}
 	return nil
 }
@@ -39,26 +38,26 @@ func (s *CaService) SaveCaRoleTemplate(in *model.CaRoleTemplate) (*model.CaRoleT
 	if err := validatePermJSON(in.PermJSON); err != nil {
 		return nil, err
 	}
-	var exist model.CaRoleTemplate
-	if err := global.GVA_DB.Where("role_name = ?", in.RoleName).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	exist, err := s.repo.FindCaRoleTemplateByName(s.dbh(), in.RoleName)
+	if err == nil {
+		if err := s.repo.UpdateCaRoleTemplateColumns(s.dbh(), exist, map[string]any{
 			"category": in.Category, "perm_json": in.PermJSON, "description": in.Description,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "更新角色模板失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaRoleTemplate(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建角色模板失败", err)
 	}
 	return in, nil
 }
 
 // GetCaRoleTemplates 模板列表（分类过滤）
 func (s *CaService) GetCaRoleTemplates(category string) ([]model.CaRoleTemplate, error) {
-	db := global.GVA_DB.Model(&model.CaRoleTemplate{})
-	if category != "" {
-		db = db.Where("category = ?", category)
+	list, err := s.repo.CaRoleTemplateList(s.dbh(), category)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询角色模板失败", err)
 	}
-	var list []model.CaRoleTemplate
-	err := db.Order("id ASC").Limit(100).Find(&list).Error
-	return list, err
+	return list, nil
 }

@@ -4,11 +4,10 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -53,11 +52,11 @@ func matrixCheck(grants []model.CaPermGrant, school, dept, user, scene string) (
 // CheckCaMatrix 权限校验
 func (s *CaService) CheckCaMatrix(school, dept, user, scene string) (map[string]any, error) {
 	if strings.TrimSpace(scene) == "" {
-		return nil, fmt.Errorf("[%d]场景必填", ErrCodeCaMatrixParam)
+		return nil, errx.New(ErrCodeCaMatrixParam, "场景必填")
 	}
-	var grants []model.CaPermGrant
-	if err := global.GVA_DB.Limit(2000).Find(&grants).Error; err != nil {
-		return nil, err
+	grants, err := s.repo.CaPermGrantAll(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询权限授权失败", err)
 	}
 	allowed, level := matrixCheck(grants, school, dept, user, scene)
 	return map[string]any{
@@ -69,7 +68,7 @@ func (s *CaService) CheckCaMatrix(school, dept, user, scene string) (map[string]
 // SaveCaPermGrant 保存授权
 func (s *CaService) SaveCaPermGrant(in *model.CaPermGrant) (*model.CaPermGrant, error) {
 	if strings.TrimSpace(in.Scene) == "" {
-		return nil, fmt.Errorf("[%d]场景必填", ErrCodeCaMatrixParam)
+		return nil, errx.New(ErrCodeCaMatrixParam, "场景必填")
 	}
 	for _, v := range []string{in.School, in.Dept, in.UserName, in.Scene} {
 		if strings.TrimSpace(v) == "" {
@@ -77,8 +76,8 @@ func (s *CaService) SaveCaPermGrant(in *model.CaPermGrant) (*model.CaPermGrant, 
 			break
 		}
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaPermGrant(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建权限授权失败", err)
 	}
 	return in, nil
 }
@@ -98,23 +97,21 @@ func inSchoolDefaults(in *model.CaPermGrant) {
 
 // GetCaPermGrants 授权列表（院校过滤）
 func (s *CaService) GetCaPermGrants(school string) ([]model.CaPermGrant, error) {
-	db := global.GVA_DB.Model(&model.CaPermGrant{})
-	if school != "" {
-		db = db.Where("school = ?", school)
+	list, err := s.repo.CaPermGrantList(s.dbh(), school)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询权限授权失败", err)
 	}
-	var list []model.CaPermGrant
-	err := db.Order("id ASC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // DeleteCaPermGrant 删除授权
 func (s *CaService) DeleteCaPermGrant(id uint) error {
-	res := global.GVA_DB.Delete(&model.CaPermGrant{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteCaPermGrant(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeCaStore, "删除权限授权失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]授权不存在", ErrCodeCaMatrixParam)
+	if rows == 0 {
+		return errx.New(ErrCodeCaMatrixParam, "授权不存在")
 	}
 	return nil
 }

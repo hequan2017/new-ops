@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // enrollMfaReq MFA 登记请求
@@ -34,7 +35,7 @@ func (a *CrossauthApi) EnrollCaMfa(c *gin.Context) {
 	}
 	cfg, secret, err := service.CaApp.EnrollCaMfa(in.UserName, in.Method, in.RoleName)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	out := gin.H{"config": cfg}
@@ -54,7 +55,7 @@ func (a *CrossauthApi) EnrollCaMfa(c *gin.Context) {
 func (a *CrossauthApi) GetCaMfaConfigs(c *gin.Context) {
 	list, err := service.CaApp.GetCaMfaConfigs()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -83,7 +84,7 @@ func (a *CrossauthApi) VerifyCaMfa(c *gin.Context) {
 	}
 	ok, err := service.CaApp.VerifyCaMfa(in.UserName, in.Code)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"passed": ok}, "校验完成", c)
@@ -106,7 +107,7 @@ func (a *CrossauthApi) SaveCaMfaPolicy(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaMfaPolicy(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -122,7 +123,7 @@ func (a *CrossauthApi) SaveCaMfaPolicy(c *gin.Context) {
 func (a *CrossauthApi) GetCaMfaPolicies(c *gin.Context) {
 	list, err := service.CaApp.GetCaMfaPolicies()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

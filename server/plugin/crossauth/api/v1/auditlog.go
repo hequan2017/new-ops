@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // RecordCaAuditEvent 登记事件
@@ -29,7 +30,7 @@ func (a *CrossauthApi) RecordCaAuditEvent(c *gin.Context) {
 	}
 	out, err := service.CaApp.RecordCaAuditEvent(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "登记事件失败")
 		return
 	}
 	response.OkWithDetailed(out, "登记成功", c)
@@ -53,7 +54,7 @@ func (a *CrossauthApi) GetCaAuditEvents(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "50"))
 	list, total, err := service.CaApp.GetCaAuditEvents(c.Query("level"), c.Query("school"), c.Query("dept"), c.Query("userName"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取审计事件失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

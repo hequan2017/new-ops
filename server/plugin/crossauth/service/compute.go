@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -36,26 +36,26 @@ func computeDecision(coreHours float64) string {
 // RecordCaComputeUsage 记录用量（用户×小时窗口累计+决策）
 func (s *CaService) RecordCaComputeUsage(userName string, gpuHours, coreHours float64) (map[string]any, error) {
 	if strings.TrimSpace(userName) == "" || coreHours < 0 || gpuHours < 0 {
-		return nil, fmt.Errorf("[%d]用户必填且用量非负", ErrCodeCaComputeParam)
+		return nil, errx.New(ErrCodeCaComputeParam, "用户必填且用量非负")
 	}
 	window := time.Now().In(caCst).Format("2006-01-02 15")
-	var usage model.CaComputeUsage
-	err := global.GVA_DB.Where("user_name = ? AND window_hour = ?", userName, window).First(&usage).Error
+	db := s.dbh()
+	usage, err := s.repo.FindComputeUsage(db, userName, window)
 	if err == nil {
-		if err := global.GVA_DB.Model(&usage).Updates(map[string]any{
+		if err := s.repo.UpdateComputeUsageColumns(db, usage.ID, map[string]any{
 			"gpu_hours": usage.GpuHours + gpuHours, "core_hours": usage.CoreHours + coreHours,
-		}).Error; err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "用量累计失败", err)
 		}
 		usage.GpuHours += gpuHours
 		usage.CoreHours += coreHours
 	} else {
-		usage = model.CaComputeUsage{
+		usage = &model.CaComputeUsage{
 			UserName: userName, WindowHour: window,
 			GpuHours: gpuHours, CoreHours: coreHours,
 		}
-		if err := global.GVA_DB.Create(&usage).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateComputeUsage(db, usage); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "用量落库失败", err)
 		}
 	}
 	decision := computeDecision(usage.CoreHours)
@@ -70,8 +70,8 @@ func (s *CaService) RecordCaComputeUsage(userName string, gpuHours, coreHours fl
 			Action: decision,
 			Reason: fmt.Sprintf("小时窗口核时 %.0f 触发阈值（限流 >%.0f / 降优先级 >%.0f）", usage.CoreHours, CaCoreHoursLimit, CaCoreHoursSoftLimit),
 		}
-		if err := global.GVA_DB.Create(&alert).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateComputeAlert(db, &alert); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "告警留痕失败", err)
 		}
 		out["alerted"] = true
 	}
@@ -80,36 +80,30 @@ func (s *CaService) RecordCaComputeUsage(userName string, gpuHours, coreHours fl
 
 // GetCaComputeUsages 用量列表（用户过滤）
 func (s *CaService) GetCaComputeUsages(userName string) ([]model.CaComputeUsage, error) {
-	db := global.GVA_DB.Model(&model.CaComputeUsage{})
-	if userName != "" {
-		db = db.Where("user_name = ?", userName)
+	list, err := s.repo.ComputeUsageList(s.dbh(), userName)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询用量失败", err)
 	}
-	var list []model.CaComputeUsage
-	err := db.Order("id DESC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetCaComputeAlerts 算力告警列表
 func (s *CaService) GetCaComputeAlerts(handled string) ([]model.CaComputeAlert, error) {
-	db := global.GVA_DB.Model(&model.CaComputeAlert{})
-	if handled == "yes" || handled == "true" {
-		db = db.Where("handled = ?", true)
-	} else if handled == "no" || handled == "false" {
-		db = db.Where("handled = ?", false)
+	list, err := s.repo.ComputeAlertList(s.dbh(), handled)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询告警失败", err)
 	}
-	var list []model.CaComputeAlert
-	err := db.Order("id DESC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // HandleCaComputeAlert 处置
 func (s *CaService) HandleCaComputeAlert(id uint) error {
-	res := global.GVA_DB.Model(&model.CaComputeAlert{}).Where("id = ?", id).Update("handled", true)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.SetComputeAlertHandled(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeCaStore, "告警处置失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]告警不存在", ErrCodeCaComputeParam)
+	if rows == 0 {
+		return errx.New(ErrCodeCaComputeParam, "告警不存在")
 	}
 	return nil
 }

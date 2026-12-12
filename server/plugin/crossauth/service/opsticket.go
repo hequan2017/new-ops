@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -28,7 +28,7 @@ func caOpsNext(from string) (string, error) {
 	case "处理":
 		return "闭环", nil
 	default:
-		return "", fmt.Errorf("[%d]状态 %s 不可推进", ErrCodeCaOpsParam, from)
+		return "", errx.New(ErrCodeCaOpsParam, "状态 "+from+" 不可推进")
 	}
 }
 
@@ -39,25 +39,29 @@ func caOpsNow() string {
 // CreateCaOpsTicket 创建工单
 func (s *CaService) CreateCaOpsTicket(school, title string) (*model.CaOpsTicket, error) {
 	if strings.TrimSpace(school) == "" || strings.TrimSpace(title) == "" {
-		return nil, fmt.Errorf("[%d]院校与标题必填", ErrCodeCaOpsParam)
+		return nil, errx.New(ErrCodeCaOpsParam, "院校与标题必填")
 	}
-	var count int64
-	global.GVA_DB.Model(&model.CaOpsTicket{}).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountOpsTickets(db)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询工单数失败", err)
+	}
 	ticket := &model.CaOpsTicket{
 		TicketNo: fmt.Sprintf("CAOPS-%04d", count+1),
 		School:   school, Title: title, Status: "提交",
 	}
-	if err := global.GVA_DB.Create(ticket).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateOpsTicket(db, ticket); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建工单失败", err)
 	}
 	return ticket, nil
 }
 
 // AdvanceCaOpsTicket 推进（分配需承接方）
 func (s *CaService) AdvanceCaOpsTicket(id uint, assignee string) (*model.CaOpsTicket, error) {
-	var ticket model.CaOpsTicket
-	if err := global.GVA_DB.First(&ticket, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeCaOpsNotFound)
+	db := s.dbh()
+	ticket, err := s.repo.FindOpsTicket(db, id)
+	if err != nil {
+		return nil, errx.New(ErrCodeCaOpsNotFound, "工单不存在")
 	}
 	next, err := caOpsNext(ticket.Status)
 	if err != nil {
@@ -66,101 +70,96 @@ func (s *CaService) AdvanceCaOpsTicket(id uint, assignee string) (*model.CaOpsTi
 	updates := map[string]any{"status": next}
 	if next == "分配" {
 		if strings.TrimSpace(assignee) == "" {
-			return nil, fmt.Errorf("[%d]进入分配须指定承接运维方", ErrCodeCaOpsParam)
+			return nil, errx.New(ErrCodeCaOpsParam, "进入分配须指定承接运维方")
 		}
 		updates["assignee"] = assignee
 	}
-	if err := global.GVA_DB.Model(&ticket).Updates(updates).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateOpsTicketColumns(db, ticket, updates); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "更新工单失败", err)
 	}
 	ticket.Status = next
-	return &ticket, nil
+	return ticket, nil
 }
 
 // PostCaOpsMessage 发协同消息
 func (s *CaService) PostCaOpsMessage(ticketId uint, from, content string) (*model.CaOpsMessage, error) {
-	var ticket model.CaOpsTicket
-	if err := global.GVA_DB.First(&ticket, ticketId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeCaOpsNotFound)
+	db := s.dbh()
+	if _, err := s.repo.FindOpsTicket(db, ticketId); err != nil {
+		return nil, errx.New(ErrCodeCaOpsNotFound, "工单不存在")
 	}
 	if strings.TrimSpace(from) == "" || strings.TrimSpace(content) == "" {
-		return nil, fmt.Errorf("[%d]发送方与内容必填", ErrCodeCaOpsParam)
+		return nil, errx.New(ErrCodeCaOpsParam, "发送方与内容必填")
 	}
 	msg := &model.CaOpsMessage{
 		TicketId: ticketId, From: from, Content: content, SentAt: caOpsNow(),
 	}
-	if err := global.GVA_DB.Create(msg).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateOpsMessage(db, msg); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "发送消息失败", err)
 	}
 	return msg, nil
 }
 
 // GetCaOpsMessages 工单消息（升序）
 func (s *CaService) GetCaOpsMessages(ticketId uint) ([]model.CaOpsMessage, error) {
-	var list []model.CaOpsMessage
-	err := global.GVA_DB.Where("ticket_id = ?", ticketId).Order("id ASC").Limit(500).Find(&list).Error
-	return list, err
+	list, err := s.repo.FindOpsMessages(s.dbh(), ticketId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询工单消息失败", err)
+	}
+	return list, nil
 }
 
 // GrantCaRemoteAssist 远程协助授权
 func (s *CaService) GrantCaRemoteAssist(ticketId uint, requester, approver, scope string) (*model.CaRemoteAssist, error) {
-	var ticket model.CaOpsTicket
-	if err := global.GVA_DB.First(&ticket, ticketId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeCaOpsNotFound)
+	db := s.dbh()
+	if _, err := s.repo.FindOpsTicket(db, ticketId); err != nil {
+		return nil, errx.New(ErrCodeCaOpsNotFound, "工单不存在")
 	}
 	if strings.TrimSpace(requester) == "" || strings.TrimSpace(approver) == "" {
-		return nil, fmt.Errorf("[%d]申请方与授权方必填", ErrCodeCaOpsParam)
+		return nil, errx.New(ErrCodeCaOpsParam, "申请方与授权方必填")
 	}
 	if scope != "只读" && scope != "操作级" {
-		return nil, fmt.Errorf("[%d]授权范围须为 只读/操作级", ErrCodeCaOpsParam)
+		return nil, errx.New(ErrCodeCaOpsParam, "授权范围须为 只读/操作级")
 	}
 	assist := &model.CaRemoteAssist{
 		TicketId: ticketId, Requester: requester, Approver: approver, Scope: scope,
 		AuthorizedAt: caOpsNow(),
 	}
-	if err := global.GVA_DB.Create(assist).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateRemoteAssist(db, assist); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建授权记录失败", err)
 	}
 	return assist, nil
 }
 
 // RevokeCaRemoteAssist 撤销授权
 func (s *CaService) RevokeCaRemoteAssist(id uint) error {
-	res := global.GVA_DB.Model(&model.CaRemoteAssist{}).Where("id = ? AND revoked = ?", id, false).
-		Updates(map[string]any{"revoked": true, "authorized_at": caOpsNow()})
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.UpdateRemoteAssistIfActive(s.dbh(), id,
+		map[string]any{"revoked": true, "authorized_at": caOpsNow()})
+	if err != nil {
+		return errx.Wrap(ErrCodeCaStore, "撤销授权失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]授权不存在或已撤销", ErrCodeCaOpsNotFound)
+	if rows == 0 {
+		return errx.New(ErrCodeCaOpsNotFound, "授权不存在或已撤销")
 	}
 	return nil
 }
 
 // GetCaOpsTickets 工单列表（状态/院校过滤）
 func (s *CaService) GetCaOpsTickets(status, school string) ([]model.CaOpsTicket, error) {
-	db := global.GVA_DB.Model(&model.CaOpsTicket{})
-	if status != "" {
-		if status != "提交" && status != "分配" && status != "处理" && status != "闭环" {
-			return nil, fmt.Errorf("[%d]状态须为 提交/分配/处理/闭环", ErrCodeCaOpsParam)
-		}
-		db = db.Where("status = ?", status)
+	if status != "" && status != "提交" && status != "分配" && status != "处理" && status != "闭环" {
+		return nil, errx.New(ErrCodeCaOpsParam, "状态须为 提交/分配/处理/闭环")
 	}
-	if school != "" {
-		db = db.Where("school = ?", school)
+	list, err := s.repo.FindOpsTickets(s.dbh(), status, school)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询工单列表失败", err)
 	}
-	var list []model.CaOpsTicket
-	err := db.Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetCaRemoteAssists 授权记录列表（工单过滤）
 func (s *CaService) GetCaRemoteAssists(ticketId uint) ([]model.CaRemoteAssist, error) {
-	db := global.GVA_DB.Model(&model.CaRemoteAssist{})
-	if ticketId > 0 {
-		db = db.Where("ticket_id = ?", ticketId)
+	list, err := s.repo.FindRemoteAssists(s.dbh(), ticketId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询授权记录失败", err)
 	}
-	var list []model.CaRemoteAssist
-	err := db.Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }

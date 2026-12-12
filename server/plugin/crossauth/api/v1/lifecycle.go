@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaGrantExpiry 登记有效期
@@ -27,7 +28,7 @@ func (a *CrossauthApi) SaveCaGrantExpiry(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaGrantExpiry(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -44,7 +45,7 @@ func (a *CrossauthApi) SaveCaGrantExpiry(c *gin.Context) {
 func (a *CrossauthApi) ScanCaGrantExpiry(c *gin.Context) {
 	reminders, revoked, err := service.CaApp.ScanCaGrantExpiry()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"reminders": reminders, "revoked": revoked}, "扫描完成", c)
@@ -61,7 +62,7 @@ func (a *CrossauthApi) ScanCaGrantExpiry(c *gin.Context) {
 func (a *CrossauthApi) GetCaGrantExpiries(c *gin.Context) {
 	list, err := service.CaApp.GetCaGrantExpiries(c.Query("userName"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -77,7 +78,7 @@ func (a *CrossauthApi) GetCaGrantExpiries(c *gin.Context) {
 func (a *CrossauthApi) GetCaExpiryReminders(c *gin.Context) {
 	list, err := service.CaApp.GetCaExpiryReminders()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

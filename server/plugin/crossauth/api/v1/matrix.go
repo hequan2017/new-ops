@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaPermGrant 保存授权
@@ -29,7 +30,7 @@ func (a *CrossauthApi) SaveCaPermGrant(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaPermGrant(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -50,7 +51,7 @@ func (a *CrossauthApi) DeleteCaPermGrant(c *gin.Context) {
 		return
 	}
 	if err := service.CaApp.DeleteCaPermGrant(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -67,7 +68,7 @@ func (a *CrossauthApi) DeleteCaPermGrant(c *gin.Context) {
 func (a *CrossauthApi) GetCaPermGrants(c *gin.Context) {
 	list, err := service.CaApp.GetCaPermGrants(c.Query("school"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -98,7 +99,7 @@ func (a *CrossauthApi) CheckCaMatrix(c *gin.Context) {
 	}
 	out, err := service.CaApp.CheckCaMatrix(in.School, in.Dept, in.User, in.Scene)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "校验完成", c)

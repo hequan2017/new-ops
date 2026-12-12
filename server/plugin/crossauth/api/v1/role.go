@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaRoleTemplate 保存模板
@@ -27,7 +28,7 @@ func (a *CrossauthApi) SaveCaRoleTemplate(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaRoleTemplate(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -44,7 +45,7 @@ func (a *CrossauthApi) SaveCaRoleTemplate(c *gin.Context) {
 func (a *CrossauthApi) GetCaRoleTemplates(c *gin.Context) {
 	list, err := service.CaApp.GetCaRoleTemplates(c.Query("category"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

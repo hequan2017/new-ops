@@ -5,13 +5,12 @@ package service
 
 import (
 	"crypto/rand"
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // caCst 东八区
@@ -28,61 +27,64 @@ func nextRotation(rotatedAt time.Time, cycleDays int) time.Time {
 // SaveCaKeyRotation 登记/轮换密钥（按密钥名幂等；生成 16 字节随机数据密钥）
 func (s *CaService) SaveCaKeyRotation(keyName string, cycleDays int) (*model.CaKeyRotation, error) {
 	if strings.TrimSpace(keyName) == "" {
-		return nil, fmt.Errorf("[%d]密钥名必填", ErrCodeCaSm4Param)
+		return nil, errx.New(ErrCodeCaSm4Param, "密钥名必填")
 	}
 	if cycleDays < 1 {
 		cycleDays = 90
 	}
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCaSm4Param, "生成随机数据密钥失败", err)
 	}
 	enc, err := crypto.Encrypt(string(raw))
 	if err != nil {
-		return nil, fmt.Errorf("[%d]密钥加密失败: %v", ErrCodeCaSm4Param, err)
+		return nil, errx.Wrap(ErrCodeCaSm4Param, "密钥加密失败", err)
 	}
 	now := time.Now().In(caCst)
 	next := nextRotation(now, cycleDays)
-	var exist model.CaKeyRotation
-	if err := global.GVA_DB.Where("key_name = ?", keyName).First(&exist).Error; err == nil {
-		if err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	db := s.dbh()
+	exist, err := s.repo.FindKeyRotationByName(db, keyName)
+	if err == nil {
+		if err := s.repo.UpdateKeyRotationColumns(db, exist.ID, map[string]any{
 			"secret_enc": enc, "cycle_days": cycleDays,
 			"rotated_at": now.Format("2006-01-02 15:04"), "next_rotation_at": next.In(caCst).Format("2006-01-02 15:04"),
-		}).Error; err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "密钥轮换更新失败", err)
 		}
 		exist.RotatedAt = now.Format("2006-01-02 15:04")
-		return &exist, nil
+		return exist, nil
 	}
 	rec := model.CaKeyRotation{
 		KeyName: keyName, Algorithm: "SM4-ECB", SecretEnc: enc, CycleDays: cycleDays,
 		RotatedAt: now.Format("2006-01-02 15:04"), NextRotationAt: next.In(caCst).Format("2006-01-02 15:04"),
 		Status: "启用",
 	}
-	if err := global.GVA_DB.Create(&rec).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateKeyRotation(db, &rec); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "密钥登记失败", err)
 	}
 	return &rec, nil
 }
 
 // GetCaActiveSm4Key 取启用密钥（解密后的 16 字节）
 func (s *CaService) GetCaActiveSm4Key(keyName string) ([]byte, error) {
-	var rec model.CaKeyRotation
-	if err := global.GVA_DB.Where("key_name = ? AND status = ?", keyName, "启用").First(&rec).Error; err != nil {
-		return nil, fmt.Errorf("[%d]密钥不存在或已停用: %s", ErrCodeCaSm4NotFound, keyName)
+	rec, err := s.repo.FindActiveKeyRotation(s.dbh(), keyName)
+	if err != nil {
+		return nil, errx.New(ErrCodeCaSm4NotFound, "密钥不存在或已停用: "+keyName)
 	}
 	plain, err := crypto.Decrypt(rec.SecretEnc)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]密钥解密失败: %v", ErrCodeCaSm4Param, err)
+		return nil, errx.Wrap(ErrCodeCaSm4Param, "密钥解密失败", err)
 	}
 	return []byte(plain), nil
 }
 
 // GetCaKeyRotations 轮换表列表（密钥不回显）
 func (s *CaService) GetCaKeyRotations() ([]model.CaKeyRotation, error) {
-	var list []model.CaKeyRotation
-	err := global.GVA_DB.Order("id ASC").Limit(100).Find(&list).Error
-	return list, err
+	list, err := s.repo.KeyRotationList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询密钥列表失败", err)
+	}
+	return list, nil
 }
 
 // EncryptCaData 用指定密钥 SM4 加密（字段级加密适配）

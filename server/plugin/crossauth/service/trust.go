@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -47,9 +47,9 @@ func trustVerdict(rules []model.CaTrustRule, identity, resource string) (bool, s
 
 // CheckCaTrust 互认校验
 func (s *CaService) CheckCaTrust(identity, resource string) (map[string]any, error) {
-	var rules []model.CaTrustRule
-	if err := global.GVA_DB.Limit(1000).Find(&rules).Error; err != nil {
-		return nil, err
+	rules, err := s.repo.CaTrustRuleAll(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询互认规则失败", err)
 	}
 	allow, reason := trustVerdict(rules, identity, resource)
 	return map[string]any{"allowed": allow, "reason": reason}, nil
@@ -58,44 +58,44 @@ func (s *CaService) CheckCaTrust(identity, resource string) (map[string]any, err
 // SaveCaTrustRule 新建/更新规则
 func (s *CaService) SaveCaTrustRule(in *model.CaTrustRule) (*model.CaTrustRule, error) {
 	if strings.TrimSpace(in.HomeIdentity) == "" || strings.TrimSpace(in.TargetResource) == "" {
-		return nil, fmt.Errorf("[%d]本校身份与目标资源必填", ErrCodeCaTrustParam)
+		return nil, errx.New(ErrCodeCaTrustParam, "本校身份与目标资源必填")
 	}
 	if in.ID > 0 {
-		var exist model.CaTrustRule
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]规则不存在", ErrCodeCaTrustNotFound)
+		exist, err := s.repo.FindCaTrustRuleByID(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeCaTrustNotFound, "规则不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateCaTrustRuleColumns(s.dbh(), exist, map[string]any{
 			"home_identity": in.HomeIdentity, "target_resource": in.TargetResource,
 			"scope": in.Scope, "allowed": in.Allowed, "remark": in.Remark,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "更新互认规则失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaTrustRule(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建互认规则失败", err)
 	}
 	return in, nil
 }
 
 // GetCaTrustRules 规则列表（身份过滤）
 func (s *CaService) GetCaTrustRules(identity string) ([]model.CaTrustRule, error) {
-	db := global.GVA_DB.Model(&model.CaTrustRule{})
-	if identity != "" {
-		db = db.Where("home_identity = ?", identity)
+	list, err := s.repo.CaTrustRuleList(s.dbh(), identity)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询互认规则失败", err)
 	}
-	var list []model.CaTrustRule
-	err := db.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // DeleteCaTrustRule 删除规则
 func (s *CaService) DeleteCaTrustRule(id uint) error {
-	res := global.GVA_DB.Delete(&model.CaTrustRule{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteCaTrustRule(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeCaStore, "删除互认规则失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]规则不存在", ErrCodeCaTrustNotFound)
+	if rows == 0 {
+		return errx.New(ErrCodeCaTrustNotFound, "规则不存在")
 	}
 	return nil
 }

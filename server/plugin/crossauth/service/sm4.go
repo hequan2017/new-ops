@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"encoding/binary"
+
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -109,7 +111,7 @@ func sm4EncryptBlock(rk [32]uint32, block []byte) []byte {
 // SM4EncryptECB ECB 模式加密（PKCS#7 填充，返回 hex）
 func SM4EncryptECB(key []byte, plaintext []byte) (string, error) {
 	if len(key) != 16 {
-		return "", fmt.Errorf("[%d]SM4 密钥须为 16 字节", ErrCodeCaSm4Param)
+		return "", errx.New(ErrCodeCaSm4Param, "SM4 密钥须为 16 字节")
 	}
 	pad := 16 - len(plaintext)%16
 	padded := make([]byte, len(plaintext)+pad)
@@ -129,11 +131,11 @@ func SM4EncryptECB(key []byte, plaintext []byte) (string, error) {
 // SM4DecryptECB ECB 模式解密（轮密钥逆序 + 去 PKCS#7）
 func SM4DecryptECB(key []byte, hexText string) ([]byte, error) {
 	if len(key) != 16 {
-		return nil, fmt.Errorf("[%d]SM4 密钥须为 16 字节", ErrCodeCaSm4Param)
+		return nil, errx.New(ErrCodeCaSm4Param, "SM4 密钥须为 16 字节")
 	}
 	data, err := hexDecode(hexText)
 	if err != nil || len(data) == 0 || len(data)%16 != 0 {
-		return nil, fmt.Errorf("[%d]密文须为 16 字节倍数的 hex", ErrCodeCaSm4Param)
+		return nil, errx.New(ErrCodeCaSm4Param, "密文须为 16 字节倍数的 hex")
 	}
 	rk := sm4ExpandKeys(key)
 	plain := make([]byte, 0, len(data))
@@ -154,11 +156,11 @@ func SM4DecryptECB(key []byte, hexText string) ([]byte, error) {
 		plain = append(plain, blk...)
 	}
 	if len(plain) == 0 {
-		return nil, fmt.Errorf("[%d]密文为空", ErrCodeCaSm4Param)
+		return nil, errx.New(ErrCodeCaSm4Param, "密文为空")
 	}
 	pad := int(plain[len(plain)-1])
 	if pad < 1 || pad > 16 || pad > len(plain) {
-		return nil, fmt.Errorf("[%d]填充非法", ErrCodeCaSm4Param)
+		return nil, errx.New(ErrCodeCaSm4Param, "填充非法")
 	}
 	return plain[:len(plain)-pad], nil
 }

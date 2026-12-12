@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // rotateKeyReq 轮换请求
@@ -32,7 +33,7 @@ func (a *CrossauthApi) RotateCaKey(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaKeyRotation(in.KeyName, in.CycleDays)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "轮换失败")
 		return
 	}
 	response.OkWithDetailed(out, "轮换成功", c)
@@ -48,7 +49,7 @@ func (a *CrossauthApi) RotateCaKey(c *gin.Context) {
 func (a *CrossauthApi) GetCaKeyRotations(c *gin.Context) {
 	list, err := service.CaApp.GetCaKeyRotations()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -78,7 +79,7 @@ func (a *CrossauthApi) EncryptCaData(c *gin.Context) {
 	}
 	out, err := service.CaApp.EncryptCaData(in.KeyName, []byte(in.Plaintext))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "加密失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hex": out}, "加密成功", c)
@@ -101,7 +102,7 @@ func (a *CrossauthApi) DecryptCaData(c *gin.Context) {
 	}
 	out, err := service.CaApp.DecryptCaData(in.KeyName, in.HexText)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "解密失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"plaintext": string(out)}, "解密成功", c)

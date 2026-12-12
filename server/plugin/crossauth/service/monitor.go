@@ -6,8 +6,7 @@ package service
 import (
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // CaFiveDim 五维看板
@@ -44,46 +43,40 @@ func fiveDimHealthy(unhandledAccess, unhandledCompute int64) bool {
 // GetCaFiveDim 五维聚合
 func (s *CaService) GetCaFiveDim() (*CaFiveDim, error) {
 	out := &CaFiveDim{}
-	db := global.GVA_DB
-	if err := db.Model(&model.CaSyncUser{}).Count(&out.IdentityAuth.SyncUsers).Error; err != nil {
-		return nil, err
+	db := s.dbh()
+	if err := s.repo.CountSyncUsers(db, &out.IdentityAuth.SyncUsers); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询同步用户数失败", err)
 	}
 	// 24h 窗口语义：仅统计近 24 小时内执行的任务（修正此前名不符实的全量计数）
-	if err := db.Model(&model.CaSyncTask{}).Where("created_at > ?", time.Now().Add(-24*time.Hour)).
-		Count(&out.IdentityAuth.SyncTasks24).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountSyncTasks24h(db, time.Now().Add(-24*time.Hour), &out.IdentityAuth.SyncTasks24); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询同步任务数失败", err)
 	}
-	if err := db.Model(&model.CaGrantAssignment{}).Count(&out.PermChange.Assignments).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountGrantAssignments(db, &out.PermChange.Assignments); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询权限分配数失败", err)
 	}
-	if err := db.Model(&model.CaPermGrant{}).Count(&out.PermChange.MatrixGrants).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountPermGrants(db, &out.PermChange.MatrixGrants); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询授权数失败", err)
 	}
-	if err := db.Model(&model.CaFederation{}).Count(&out.DataTransfer.Federations).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountFederations(db, &out.DataTransfer.Federations); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询互认对接数失败", err)
 	}
-	type pulledRow struct{ Total int64 }
-	var pulled pulledRow
-	if err := db.Model(&model.CaSyncTask{}).Select("COALESCE(SUM(pulled),0) as total").Scan(&pulled).Error; err != nil {
-		return nil, err
+	if err := s.repo.SumSyncTaskPulled(db, &out.DataTransfer.PulledTotal); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询拉取用户总量失败", err)
 	}
-	out.DataTransfer.PulledTotal = pulled.Total
-	if err := db.Model(&model.CaComputeUsage{}).Count(&out.ResourceUsage.UsageWindows).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountComputeUsage(db, &out.ResourceUsage.UsageWindows); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询算力计量窗口数失败", err)
 	}
-	var cores struct{ Total float64 }
-	if err := db.Model(&model.CaComputeUsage{}).Select("COALESCE(SUM(core_hours),0) as total").Scan(&cores).Error; err != nil {
-		return nil, err
+	if err := s.repo.SumComputeCoreHours(db, &out.ResourceUsage.CoreHours); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询核时总量失败", err)
 	}
-	out.ResourceUsage.CoreHours = cores.Total
-	if err := db.Model(&model.CaAlert{}).Count(&out.SecurityEvents.AccessAlerts).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountAccessAlerts(db, &out.SecurityEvents.AccessAlerts); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询阻断告警数失败", err)
 	}
-	if err := db.Model(&model.CaAlert{}).Where("handled = ?", false).Count(&out.SecurityEvents.UnhandledAlerts).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountUnhandledAccessAlerts(db, &out.SecurityEvents.UnhandledAlerts); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询未处置告警数失败", err)
 	}
-	if err := db.Model(&model.CaComputeAlert{}).Count(&out.SecurityEvents.ComputeAlerts).Error; err != nil {
-		return nil, err
+	if err := s.repo.CountComputeAlerts(db, &out.SecurityEvents.ComputeAlerts); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询算力告警数失败", err)
 	}
 	out.Healthy = fiveDimHealthy(out.SecurityEvents.UnhandledAlerts, 0)
 	return out, nil

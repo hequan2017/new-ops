@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -29,56 +29,62 @@ func drillTargetMet(executed, yearlyTarget int) bool {
 // SaveCaPlaybook 新建/更新预案（更新版本+1）
 func (s *CaService) SaveCaPlaybook(in *model.CaPlaybook) (*model.CaPlaybook, error) {
 	if strings.TrimSpace(in.EventName) == "" || strings.TrimSpace(in.ResponseFlow) == "" {
-		return nil, fmt.Errorf("[%d]事件类型与响应流程必填", ErrCodeCaDrillParam)
+		return nil, errx.New(ErrCodeCaDrillParam, "事件类型与响应流程必填")
 	}
 	if in.Status == "" {
 		in.Status = "启用"
 	}
-	var exist model.CaPlaybook
-	if err := global.GVA_DB.Where("event_name = ?", in.EventName).First(&exist).Error; err == nil {
+	db := s.dbh()
+	exist, err := s.repo.FindPlaybookByName(db, in.EventName)
+	if err == nil {
 		// 版本管理：内容更新版本+1
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		err := s.repo.UpdatePlaybookColumns(db, exist, map[string]any{
 			"response_flow": in.ResponseFlow, "duties": in.Duties, "measures": in.Measures,
 			"version": exist.Version + 1, "status": in.Status,
-		}).Error
-		if err == nil {
-			exist.Version++
+		})
+		if err != nil {
+			return exist, errx.Wrap(ErrCodeCaStore, "更新预案失败", err)
 		}
-		return &exist, err
+		exist.Version++
+		return exist, nil
 	}
 	in.Version = 1
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreatePlaybook(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建预案失败", err)
 	}
 	return in, nil
 }
 
 // GetCaPlaybooks 预案列表
 func (s *CaService) GetCaPlaybooks() ([]model.CaPlaybook, error) {
-	var list []model.CaPlaybook
-	err := global.GVA_DB.Order("id ASC").Limit(100).Find(&list).Error
-	return list, err
+	list, err := s.repo.FindPlaybooks(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询预案列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveCaDrillPlan 新建/更新演练计划
 func (s *CaService) SaveCaDrillPlan(in *model.CaDrillPlan) (*model.CaDrillPlan, error) {
 	if strings.TrimSpace(in.PlaybookName) == "" || in.Year < 2000 {
-		return nil, fmt.Errorf("[%d]预案事件与年度必填", ErrCodeCaDrillParam)
+		return nil, errx.New(ErrCodeCaDrillParam, "预案事件与年度必填")
 	}
-	var exist model.CaPlaybook
-	if err := global.GVA_DB.Where("event_name = ?", in.PlaybookName).First(&exist).Error; err != nil {
-		return nil, fmt.Errorf("[%d]预案不存在: %s", ErrCodeCaDrillNotFound, in.PlaybookName)
+	db := s.dbh()
+	if _, err := s.repo.FindPlaybookByName(db, in.PlaybookName); err != nil {
+		return nil, errx.New(ErrCodeCaDrillNotFound, "预案不存在: "+in.PlaybookName)
 	}
 	if in.YearlyTarget < 1 {
 		in.YearlyTarget = 2
 	}
-	var count int64
-	global.GVA_DB.Model(&model.CaDrillPlan{}).Where("playbook_name = ? AND year = ?", in.PlaybookName, in.Year).Count(&count)
-	if count > 0 {
-		return nil, fmt.Errorf("[%d]该预案本年度已有演练计划（年度 %d 次口径）", ErrCodeCaDrillParam, in.YearlyTarget)
+	count, err := s.repo.CountDrillPlansByNameYear(db, in.PlaybookName, in.Year)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询演练计划失败", err)
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if count > 0 {
+		return nil, errx.New(ErrCodeCaDrillParam, fmt.Sprintf("该预案本年度已有演练计划（年度 %d 次口径）", in.YearlyTarget))
+	}
+	if err := s.repo.CreateDrillPlan(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "创建演练计划失败", err)
 	}
 	return in, nil
 }
@@ -86,34 +92,33 @@ func (s *CaService) SaveCaDrillPlan(in *model.CaDrillPlan) (*model.CaDrillPlan, 
 // FinishCaDrillPlan 演练复盘归档
 func (s *CaService) FinishCaDrillPlan(id uint, report, grade string) (*model.CaDrillPlan, error) {
 	if strings.TrimSpace(report) == "" {
-		return nil, fmt.Errorf("[%d]复盘报告必填", ErrCodeCaDrillParam)
+		return nil, errx.New(ErrCodeCaDrillParam, "复盘报告必填")
 	}
 	if grade != "优" && grade != "良" && grade != "需改进" {
-		return nil, fmt.Errorf("[%d]评定须为 优/良/需改进", ErrCodeCaDrillParam)
+		return nil, errx.New(ErrCodeCaDrillParam, "评定须为 优/良/需改进")
 	}
-	var plan model.CaDrillPlan
-	if err := global.GVA_DB.First(&plan, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]演练计划不存在", ErrCodeCaDrillNotFound)
+	db := s.dbh()
+	plan, err := s.repo.FindDrillPlan(db, id)
+	if err != nil {
+		return nil, errx.New(ErrCodeCaDrillNotFound, "演练计划不存在")
 	}
 	now := time.Now().In(caCst).Format("2006-01-02 15:04")
-	if err := global.GVA_DB.Model(&plan).Updates(map[string]any{
+	if err := s.repo.UpdateDrillPlanColumns(db, plan, map[string]any{
 		"report": report, "grade": grade, "executed_at": now,
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "归档演练计划失败", err)
 	}
 	plan.Report = report
 	plan.Grade = grade
 	plan.ExecutedAt = now
-	return &plan, nil
+	return plan, nil
 }
 
 // GetCaDrillPlans 演练计划列表（年度过滤）
 func (s *CaService) GetCaDrillPlans(year int) ([]model.CaDrillPlan, error) {
-	db := global.GVA_DB.Model(&model.CaDrillPlan{})
-	if year > 0 {
-		db = db.Where("year = ?", year)
+	list, err := s.repo.FindDrillPlans(s.dbh(), year)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询演练计划列表失败", err)
 	}
-	var list []model.CaDrillPlan
-	err := db.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }

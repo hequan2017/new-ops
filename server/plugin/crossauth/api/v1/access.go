@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // CheckCaAccess 访问校验
@@ -28,7 +29,7 @@ func (a *CrossauthApi) CheckCaAccess(c *gin.Context) {
 	}
 	out, err := service.CaApp.CheckCaAccess(in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "访问校验失败")
 		return
 	}
 	response.OkWithDetailed(out, "校验完成", c)
@@ -49,7 +50,7 @@ func (a *CrossauthApi) GetCaAccessLogs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.CaApp.GetCaAccessLogs(c.Query("userName"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取访问日志失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -70,7 +71,7 @@ func (a *CrossauthApi) GetCaAlerts(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.CaApp.GetCaAlerts(c.Query("handled"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取告警列表失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -87,7 +88,7 @@ func (a *CrossauthApi) GetCaAlerts(c *gin.Context) {
 func (a *CrossauthApi) HandleCaAlert(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	if err := service.CaApp.HandleCaAlert(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "处置告警失败")
 		return
 	}
 	response.OkWithMessage("处置成功", c)

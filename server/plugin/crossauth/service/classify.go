@@ -5,12 +5,11 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -86,24 +85,24 @@ type ClassifyScanItem struct {
 // ScanCaClassify 批量扫描（分级落库）
 func (s *CaService) ScanCaClassify(items []ClassifyScanItem) ([]model.CaDataClassify, error) {
 	if len(items) == 0 {
-		return nil, fmt.Errorf("[%d]扫描列表必填", ErrCodeCaClassifyParam)
+		return nil, errx.New(ErrCodeCaClassifyParam, "扫描列表必填")
 	}
 	if len(items) > 500 {
-		return nil, fmt.Errorf("[%d]单次扫描 ≤500 条", ErrCodeCaClassifyParam)
+		return nil, errx.New(ErrCodeCaClassifyParam, "单次扫描 ≤500 条")
 	}
 	now := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04")
 	out := make([]model.CaDataClassify, 0, len(items))
 	for _, it := range items {
 		if strings.TrimSpace(it.Name) == "" {
-			return nil, fmt.Errorf("[%d]资源名必填", ErrCodeCaClassifyParam)
+			return nil, errx.New(ErrCodeCaClassifyParam, "资源名必填")
 		}
 		category, level, hitRule := classifyData(it.Name + " " + it.Content)
 		rec := model.CaDataClassify{
 			ResourceName: it.Name, Category: category, Level: level,
 			HitRule: hitRule, ScannedAt: now,
 		}
-		if err := global.GVA_DB.Create(&rec).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateClassify(s.dbh(), &rec); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "分级结果落库失败", err)
 		}
 		out = append(out, rec)
 	}
@@ -112,7 +111,6 @@ func (s *CaService) ScanCaClassify(items []ClassifyScanItem) ([]model.CaDataClas
 
 // GetCaClassifyResults 分级结果列表（分级/分类过滤）
 func (s *CaService) GetCaClassifyResults(level, category string) ([]model.CaDataClassify, error) {
-	db := global.GVA_DB.Model(&model.CaDataClassify{})
 	if level != "" {
 		valid := false
 		for _, v := range CaLevels {
@@ -121,9 +119,8 @@ func (s *CaService) GetCaClassifyResults(level, category string) ([]model.CaData
 			}
 		}
 		if !valid {
-			return nil, fmt.Errorf("[%d]分级须为 公开/内部/敏感", ErrCodeCaClassifyParam)
+			return nil, errx.New(ErrCodeCaClassifyParam, "分级须为 公开/内部/敏感")
 		}
-		db = db.Where("level = ?", level)
 	}
 	if category != "" {
 		valid := false
@@ -133,11 +130,12 @@ func (s *CaService) GetCaClassifyResults(level, category string) ([]model.CaData
 			}
 		}
 		if !valid {
-			return nil, fmt.Errorf("[%d]分类须为 教学/科研/管理", ErrCodeCaClassifyParam)
+			return nil, errx.New(ErrCodeCaClassifyParam, "分类须为 教学/科研/管理")
 		}
-		db = db.Where("category = ?", category)
 	}
-	var list []model.CaDataClassify
-	err := db.Order("id DESC").Limit(500).Find(&list).Error
-	return list, err
+	list, err := s.repo.ClassifyList(s.dbh(), level, category)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询分级结果失败", err)
+	}
+	return list, nil
 }

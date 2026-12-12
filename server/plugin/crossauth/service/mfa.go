@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -53,7 +53,7 @@ func verifyTotp(secret []byte, code string, now int64) bool {
 // EnrollCaMfa 登记 MFA（APP动态码生成 TOTP 密钥并密文落库；高权限角色强制校验）
 func (s *CaService) EnrollCaMfa(userName, method, roleName string) (*model.CaMfaConfig, string, error) {
 	if strings.TrimSpace(userName) == "" {
-		return nil, "", fmt.Errorf("[%d]用户必填", ErrCodeCaMfaParam)
+		return nil, "", errx.New(ErrCodeCaMfaParam, "用户必填")
 	}
 	valid := false
 	for _, m := range CaMfaMethods {
@@ -62,11 +62,11 @@ func (s *CaService) EnrollCaMfa(userName, method, roleName string) (*model.CaMfa
 		}
 	}
 	if !valid {
-		return nil, "", fmt.Errorf("[%d]方式须为 短信验证码/APP动态码/指纹/人脸", ErrCodeCaMfaParam)
+		return nil, "", errx.New(ErrCodeCaMfaParam, "方式须为 短信验证码/APP动态码/指纹/人脸")
 	}
 	// 高权限角色强制策略：策略存在且未启用 MFA 的老配置 → 拒绝停用路径
-	var cfg model.CaMfaConfig
-	err := global.GVA_DB.Where("user_name = ?", userName).First(&cfg).Error
+	db := s.dbh()
+	cfg, findErr := s.repo.FindCaMfaConfigByUser(db, userName)
 	plainSecret := ""
 	totpSecretEnc := ""
 	if method == "APP动态码" {
@@ -74,54 +74,54 @@ func (s *CaService) EnrollCaMfa(userName, method, roleName string) (*model.CaMfa
 		plainSecret = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
 		enc, encErr := crypto.Encrypt(plainSecret)
 		if encErr != nil {
-			return nil, "", fmt.Errorf("[%d]TOTP 密钥加密失败: %v", ErrCodeCaMfaParam, encErr)
+			return nil, "", errx.Wrap(ErrCodeCaMfaParam, "TOTP 密钥加密失败", encErr)
 		}
 		totpSecretEnc = enc
 	}
 	status := "启用"
-	if err == nil {
+	if findErr == nil {
 		// 幂等覆盖
 		updates := map[string]any{"method": method, "status": status}
 		if totpSecretEnc != "" {
 			updates["totp_secret_enc"] = totpSecretEnc
 		}
-		if err := global.GVA_DB.Model(&cfg).Updates(updates).Error; err != nil {
-			return nil, "", err
+		if err := s.repo.UpdateCaMfaConfigColumns(db, cfg.ID, updates); err != nil {
+			return nil, "", errx.Wrap(ErrCodeCaStore, "MFA 配置更新失败", err)
 		}
 		cfg.Method = method
 		cfg.Status = status
-		return &cfg, plainSecret, nil
+		return cfg, plainSecret, nil
 	}
 	newCfg := model.CaMfaConfig{
 		UserName: userName, Method: method, TotpSecretEnc: totpSecretEnc, Status: status,
 	}
-	if err := global.GVA_DB.Create(&newCfg).Error; err != nil {
-		return nil, "", err
+	if err := s.repo.CreateCaMfaConfig(db, &newCfg); err != nil {
+		return nil, "", errx.Wrap(ErrCodeCaStore, "MFA 配置落库失败", err)
 	}
 	return &newCfg, plainSecret, nil
 }
 
 // VerifyCaMfa MFA 校验（APP动态码走 TOTP；其余方式口径留痕）
 func (s *CaService) VerifyCaMfa(userName, code string) (bool, error) {
-	var cfg model.CaMfaConfig
-	if err := global.GVA_DB.Where("user_name = ?", userName).First(&cfg).Error; err != nil {
-		return false, fmt.Errorf("[%d]未登记 MFA", ErrCodeCaMfaNotFound)
+	cfg, err := s.repo.FindCaMfaConfigByUser(s.dbh(), userName)
+	if err != nil {
+		return false, errx.New(ErrCodeCaMfaNotFound, "未登记 MFA")
 	}
 	if cfg.Status != "启用" {
-		return false, fmt.Errorf("[%d]MFA 已停用", ErrCodeCaMfaParam)
+		return false, errx.New(ErrCodeCaMfaParam, "MFA 已停用")
 	}
 	switch cfg.Method {
 	case "APP动态码":
 		if cfg.TotpSecretEnc == "" {
-			return false, fmt.Errorf("[%d]未配置 TOTP 密钥", ErrCodeCaMfaParam)
+			return false, errx.New(ErrCodeCaMfaParam, "未配置 TOTP 密钥")
 		}
 		secretPlain, err := crypto.Decrypt(cfg.TotpSecretEnc)
 		if err != nil {
-			return false, fmt.Errorf("[%d]TOTP 密钥解密失败: %v", ErrCodeCaMfaParam, err)
+			return false, errx.Wrap(ErrCodeCaMfaParam, "TOTP 密钥解密失败", err)
 		}
 		secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secretPlain)
 		if err != nil {
-			return false, fmt.Errorf("[%d]TOTP 密钥格式错误: %v", ErrCodeCaMfaParam, err)
+			return false, errx.Wrap(ErrCodeCaMfaParam, "TOTP 密钥格式错误", err)
 		}
 		return verifyTotp(secret, strings.TrimSpace(code), time.Now().Unix()), nil
 	default:
@@ -133,29 +133,36 @@ func (s *CaService) VerifyCaMfa(userName, code string) (bool, error) {
 // SaveCaMfaPolicy 保存角色强制策略
 func (s *CaService) SaveCaMfaPolicy(in *model.CaMfaPolicy) (*model.CaMfaPolicy, error) {
 	if strings.TrimSpace(in.RoleName) == "" {
-		return nil, fmt.Errorf("[%d]角色必填", ErrCodeCaMfaParam)
+		return nil, errx.New(ErrCodeCaMfaParam, "角色必填")
 	}
-	var exist model.CaMfaPolicy
-	if err := global.GVA_DB.Where("role_name = ?", in.RoleName).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{"force_mfa": in.ForceMfa, "remark": in.Remark}).Error
-		return &exist, err
+	db := s.dbh()
+	exist, err := s.repo.FindCaMfaPolicyByRole(db, in.RoleName)
+	if err == nil {
+		if err := s.repo.UpdateCaMfaPolicyColumns(db, exist.ID, map[string]any{"force_mfa": in.ForceMfa, "remark": in.Remark}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "MFA 策略更新失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaMfaPolicy(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "MFA 策略落库失败", err)
 	}
 	return in, nil
 }
 
 // GetCaMfaConfigs 配置列表
 func (s *CaService) GetCaMfaConfigs() ([]model.CaMfaConfig, error) {
-	var list []model.CaMfaConfig
-	err := global.GVA_DB.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListCaMfaConfigs(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询 MFA 配置列表失败", err)
+	}
+	return list, nil
 }
 
 // GetCaMfaPolicies 策略列表
 func (s *CaService) GetCaMfaPolicies() ([]model.CaMfaPolicy, error) {
-	var list []model.CaMfaPolicy
-	err := global.GVA_DB.Order("id ASC").Limit(100).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListCaMfaPolicies(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询 MFA 策略列表失败", err)
+	}
+	return list, nil
 }

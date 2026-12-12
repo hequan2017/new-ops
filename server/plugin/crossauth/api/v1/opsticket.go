@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // createOpsReq 工单创建请求
@@ -34,7 +35,7 @@ func (a *CrossauthApi) CreateCaOpsTicket(c *gin.Context) {
 	}
 	out, err := service.CaApp.CreateCaOpsTicket(in.School, in.Title)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "创建工单失败")
 		return
 	}
 	response.OkWithDetailed(out, "创建成功", c)
@@ -52,7 +53,7 @@ func (a *CrossauthApi) CreateCaOpsTicket(c *gin.Context) {
 func (a *CrossauthApi) GetCaOpsTickets(c *gin.Context) {
 	list, err := service.CaApp.GetCaOpsTickets(c.Query("status"), c.Query("school"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取工单列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -71,7 +72,7 @@ func (a *CrossauthApi) AdvanceCaOpsTicket(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	out, err := service.CaApp.AdvanceCaOpsTicket(uint(id), c.Query("assignee"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "工单推进失败")
 		return
 	}
 	response.OkWithDetailed(out, "推进成功", c)
@@ -101,7 +102,7 @@ func (a *CrossauthApi) PostCaOpsMessage(c *gin.Context) {
 	}
 	out, err := service.CaApp.PostCaOpsMessage(in.TicketId, in.From, in.Content)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "发送消息失败")
 		return
 	}
 	response.OkWithDetailed(out, "发送成功", c)
@@ -119,7 +120,7 @@ func (a *CrossauthApi) GetCaOpsMessages(c *gin.Context) {
 	ticketId, _ := strconv.ParseUint(c.Query("ticketId"), 10, 64)
 	list, err := service.CaApp.GetCaOpsMessages(uint(ticketId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取消息失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -150,7 +151,7 @@ func (a *CrossauthApi) GrantCaRemoteAssist(c *gin.Context) {
 	}
 	out, err := service.CaApp.GrantCaRemoteAssist(in.TicketId, in.Requester, in.Approver, in.Scope)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "授权失败")
 		return
 	}
 	response.OkWithDetailed(out, "授权成功", c)
@@ -167,7 +168,7 @@ func (a *CrossauthApi) GrantCaRemoteAssist(c *gin.Context) {
 func (a *CrossauthApi) RevokeCaRemoteAssist(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	if err := service.CaApp.RevokeCaRemoteAssist(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "撤销失败")
 		return
 	}
 	response.OkWithMessage("撤销成功", c)
@@ -185,7 +186,7 @@ func (a *CrossauthApi) GetCaRemoteAssists(c *gin.Context) {
 	ticketId, _ := strconv.ParseUint(c.Query("ticketId"), 10, 64)
 	list, err := service.CaApp.GetCaRemoteAssists(uint(ticketId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取授权记录失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

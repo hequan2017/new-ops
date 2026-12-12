@@ -4,12 +4,11 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -39,32 +38,36 @@ func daysLeft(now, expiredAt time.Time) int {
 // SaveCaGrantExpiry 登记有效期
 func (s *CaService) SaveCaGrantExpiry(in *model.CaGrantExpiry) (*model.CaGrantExpiry, error) {
 	if strings.TrimSpace(in.UserName) == "" {
-		return nil, fmt.Errorf("[%d]用户必填", ErrCodeCaLifecycleParam)
+		return nil, errx.New(ErrCodeCaLifecycleParam, "用户必填")
 	}
 	if _, err := time.ParseInLocation("2006-01-02", in.ExpiredAt, time.Local); err != nil {
-		return nil, fmt.Errorf("[%d]到期日格式须为 yyyy-MM-dd", ErrCodeCaLifecycleParam)
+		return nil, errx.New(ErrCodeCaLifecycleParam, "到期日格式须为 yyyy-MM-dd")
 	}
 	if in.Revoked {
-		return nil, fmt.Errorf("[%d]新登记不可直接置回收", ErrCodeCaLifecycleParam)
+		return nil, errx.New(ErrCodeCaLifecycleParam, "新登记不可直接置回收")
 	}
-	var exist model.CaGrantExpiry
-	if err := global.GVA_DB.Where("user_name = ? AND role_name = ? AND revoked = ?", in.UserName, in.RoleName, false).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	db := s.dbh()
+	exist, err := s.repo.FindCaGrantExpiryActive(db, in.UserName, in.RoleName)
+	if err == nil {
+		if err := s.repo.UpdateCaGrantExpiryColumns(db, exist.ID, map[string]any{
 			"school": in.School, "expired_at": in.ExpiredAt,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeCaStore, "有效期更新失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateCaGrantExpiry(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "有效期落库失败", err)
 	}
 	return in, nil
 }
 
 // ScanCaGrantExpiry 到期扫描（回收+7 天提醒，幂等）
 func (s *CaService) ScanCaGrantExpiry() ([]model.CaExpiryReminder, []model.CaGrantExpiry, error) {
-	var grants []model.CaGrantExpiry
-	if err := global.GVA_DB.Where("revoked = ?", false).Limit(1000).Find(&grants).Error; err != nil {
-		return nil, nil, err
+	db := s.dbh()
+	grants, err := s.repo.ListCaGrantExpiriesActive(db)
+	if err != nil {
+		return nil, nil, errx.Wrap(ErrCodeCaStore, "查询有效期列表失败", err)
 	}
 	now := time.Now()
 	cst := time.FixedZone("CST", 8*3600)
@@ -77,17 +80,18 @@ func (s *CaService) ScanCaGrantExpiry() ([]model.CaExpiryReminder, []model.CaGra
 		}
 		switch expiryAction(now, expiredAt) {
 		case "回收":
-			if err := global.GVA_DB.Model(&g).Updates(map[string]any{
+			if err := s.repo.UpdateCaGrantExpiryColumns(db, g.ID, map[string]any{
 				"revoked": true, "revoked_at": now.In(cst).Format("2006-01-02 15:04"),
-			}).Error; err != nil {
-				return nil, nil, err
+			}); err != nil {
+				return nil, nil, errx.Wrap(ErrCodeCaStore, "回收置位失败", err)
 			}
 			g.Revoked = true
 			revoked = append(revoked, g)
 		case "提醒":
-			var count int64
-			global.GVA_DB.Model(&model.CaExpiryReminder{}).
-				Where("user_name = ? AND role_name = ?", g.UserName, g.RoleName).Count(&count)
+			count, err := s.repo.CountCaExpiryReminders(db, g.UserName, g.RoleName)
+			if err != nil {
+				return nil, nil, errx.Wrap(ErrCodeCaStore, "查询到期提醒失败", err)
+			}
 			if count > 0 {
 				continue
 			}
@@ -96,8 +100,8 @@ func (s *CaService) ScanCaGrantExpiry() ([]model.CaExpiryReminder, []model.CaGra
 				DaysLeft: daysLeft(now, expiredAt),
 				RemindedAt: now.In(cst).Format("2006-01-02 15:04"),
 			}
-			if err := global.GVA_DB.Create(&reminder).Error; err != nil {
-				return nil, nil, err
+			if err := s.repo.CreateCaExpiryReminder(db, &reminder); err != nil {
+				return nil, nil, errx.Wrap(ErrCodeCaStore, "提醒落库失败", err)
 			}
 			reminders = append(reminders, reminder)
 		}
@@ -107,18 +111,18 @@ func (s *CaService) ScanCaGrantExpiry() ([]model.CaExpiryReminder, []model.CaGra
 
 // GetCaGrantExpiries 有效期列表（用户过滤）
 func (s *CaService) GetCaGrantExpiries(userName string) ([]model.CaGrantExpiry, error) {
-	db := global.GVA_DB.Model(&model.CaGrantExpiry{})
-	if userName != "" {
-		db = db.Where("user_name = ?", userName)
+	list, err := s.repo.ListCaGrantExpiries(s.dbh(), userName)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询有效期列表失败", err)
 	}
-	var list []model.CaGrantExpiry
-	err := db.Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetCaExpiryReminders 提醒列表
 func (s *CaService) GetCaExpiryReminders() ([]model.CaExpiryReminder, error) {
-	var list []model.CaExpiryReminder
-	err := global.GVA_DB.Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListCaExpiryReminders(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCaStore, "查询提醒列表失败", err)
+	}
+	return list, nil
 }

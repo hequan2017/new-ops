@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // usageReq 用量请求
@@ -35,7 +36,7 @@ func (a *CrossauthApi) RecordCaComputeUsage(c *gin.Context) {
 	}
 	out, err := service.CaApp.RecordCaComputeUsage(in.UserName, in.GpuHours, in.CoreHours)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "记录失败")
 		return
 	}
 	response.OkWithDetailed(out, "记录完成", c)
@@ -52,7 +53,7 @@ func (a *CrossauthApi) RecordCaComputeUsage(c *gin.Context) {
 func (a *CrossauthApi) GetCaComputeUsages(c *gin.Context) {
 	list, err := service.CaApp.GetCaComputeUsages(c.Query("userName"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -69,7 +70,7 @@ func (a *CrossauthApi) GetCaComputeUsages(c *gin.Context) {
 func (a *CrossauthApi) GetCaComputeAlerts(c *gin.Context) {
 	list, err := service.CaApp.GetCaComputeAlerts(c.Query("handled"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -86,7 +87,7 @@ func (a *CrossauthApi) GetCaComputeAlerts(c *gin.Context) {
 func (a *CrossauthApi) HandleCaComputeAlert(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	if err := service.CaApp.HandleCaComputeAlert(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "处置失败")
 		return
 	}
 	response.OkWithMessage("处置成功", c)

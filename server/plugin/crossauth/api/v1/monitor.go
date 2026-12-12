@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetCaFiveDim 五维看板
@@ -19,7 +20,7 @@ import (
 func (a *CrossauthApi) GetCaFiveDim(c *gin.Context) {
 	out, err := service.CaApp.GetCaFiveDim()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取五维看板失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)

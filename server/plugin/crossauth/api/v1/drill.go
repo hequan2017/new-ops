@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaPlaybook 保存预案
@@ -29,7 +30,7 @@ func (a *CrossauthApi) SaveCaPlaybook(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaPlaybook(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存预案失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -45,7 +46,7 @@ func (a *CrossauthApi) SaveCaPlaybook(c *gin.Context) {
 func (a *CrossauthApi) GetCaPlaybooks(c *gin.Context) {
 	list, err := service.CaApp.GetCaPlaybooks()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取预案列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -69,7 +70,7 @@ func (a *CrossauthApi) SaveCaDrillPlan(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaDrillPlan(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存演练计划失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -92,7 +93,7 @@ func (a *CrossauthApi) FinishCaDrillPlan(c *gin.Context) {
 	}
 	out, err := service.CaApp.FinishCaDrillPlan(in.ID, in.Report, in.Grade)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "归档失败")
 		return
 	}
 	response.OkWithDetailed(out, "归档成功", c)
@@ -117,7 +118,7 @@ func (a *CrossauthApi) GetCaDrillPlans(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, err := service.CaApp.GetCaDrillPlans(year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取演练计划列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

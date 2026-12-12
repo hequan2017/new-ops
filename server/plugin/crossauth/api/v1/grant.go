@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveCaAutoGrantRule 保存自动匹配规则
@@ -27,7 +28,7 @@ func (a *CrossauthApi) SaveCaAutoGrantRule(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaAutoGrantRule(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -57,7 +58,7 @@ func (a *CrossauthApi) AutoGrantCa(c *gin.Context) {
 	}
 	out, err := service.CaApp.AutoGrantCa(in.UserName, in.School, in.Dept)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "分配成功", c)
@@ -80,7 +81,7 @@ func (a *CrossauthApi) SubmitCaGrantRequest(c *gin.Context) {
 	}
 	out, err := service.CaApp.SubmitCaGrantRequest(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "提交成功", c)
@@ -109,7 +110,7 @@ func (a *CrossauthApi) ApproveCaGrantRequest(c *gin.Context) {
 	}
 	out, err := service.CaApp.ApproveCaGrantRequest(in.ID, in.Approver)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "推进成功", c)
@@ -132,7 +133,7 @@ func (a *CrossauthApi) RejectCaGrantRequest(c *gin.Context) {
 	}
 	out, err := service.CaApp.RejectCaGrantRequest(in.ID, in.Approver)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "驳回成功", c)
@@ -149,7 +150,7 @@ func (a *CrossauthApi) RejectCaGrantRequest(c *gin.Context) {
 func (a *CrossauthApi) GetCaGrantRequests(c *gin.Context) {
 	list, err := service.CaApp.GetCaGrantRequests(c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -166,7 +167,7 @@ func (a *CrossauthApi) GetCaGrantRequests(c *gin.Context) {
 func (a *CrossauthApi) GetCaGrantAssignments(c *gin.Context) {
 	list, err := service.CaApp.GetCaGrantAssignments(c.Query("userName"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

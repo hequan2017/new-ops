@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（crossauth 段 2900-2999）
@@ -30,7 +31,7 @@ func (s *CaService) EncryptCaField(algorithm string, plaintext []byte) (string, 
 		}
 	}
 	if !valid {
-		return "", fmt.Errorf("[%d]算法须为 SM4/AES-GCM", ErrCodeCaFieldParam)
+		return "", errx.New(ErrCodeCaFieldParam, "算法须为 SM4/AES-GCM")
 	}
 	switch algorithm {
 	case "SM4":
@@ -38,7 +39,7 @@ func (s *CaService) EncryptCaField(algorithm string, plaintext []byte) (string, 
 	default: // AES-GCM 走主密钥
 		enc, err := crypto.Encrypt(string(plaintext))
 		if err != nil {
-			return "", fmt.Errorf("[%d]AES-GCM 加密失败: %v", ErrCodeCaFieldParam, err)
+			return "", errx.Wrap(ErrCodeCaFieldParam, "AES-GCM 加密失败", err)
 		}
 		return enc, nil
 	}
@@ -52,11 +53,11 @@ func (s *CaService) DecryptCaField(algorithm string, cipherText string) ([]byte,
 	case "AES-GCM":
 		plain, err := crypto.Decrypt(cipherText)
 		if err != nil {
-			return nil, fmt.Errorf("[%d]AES-GCM 解密失败: %v", ErrCodeCaFieldParam, err)
+			return nil, errx.Wrap(ErrCodeCaFieldParam, "AES-GCM 解密失败", err)
 		}
 		return []byte(plain), nil
 	default:
-		return nil, fmt.Errorf("[%d]算法须为 SM4/AES-GCM", ErrCodeCaFieldParam)
+		return nil, errx.New(ErrCodeCaFieldParam, "算法须为 SM4/AES-GCM")
 	}
 }
 

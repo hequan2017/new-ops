@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // issueTicketReq 签发请求
@@ -35,7 +36,7 @@ func (a *CrossauthApi) IssueCaSsoTicket(c *gin.Context) {
 	}
 	ticket, redirect, err := service.CaApp.IssueCaSsoTicket(in.AppKey, in.UserName)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"ticket": ticket.Ticket, "expiredAt": ticket.ExpiredAt, "redirectUrl": redirect}, "签发成功", c)
@@ -64,7 +65,7 @@ func (a *CrossauthApi) RedeemCaSsoTicket(c *gin.Context) {
 	}
 	out, err := service.CaApp.RedeemCaSsoTicket(in.Ticket, in.AppKey)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "换取成功", c)
@@ -87,7 +88,7 @@ func (a *CrossauthApi) SaveCaSsoApp(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaSsoApp(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -103,7 +104,7 @@ func (a *CrossauthApi) SaveCaSsoApp(c *gin.Context) {
 func (a *CrossauthApi) GetCaSsoApps(c *gin.Context) {
 	list, err := service.CaApp.GetCaSsoApps()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -121,7 +122,7 @@ func (a *CrossauthApi) CleanupCaSsoTickets(c *gin.Context) {
 	keepHours, _ := strconv.Atoi(c.DefaultQuery("keepHours", "24"))
 	out, err := service.CaApp.CleanupCaSsoTickets(keepHours)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "清理完成", c)
@@ -137,7 +138,7 @@ func (a *CrossauthApi) CleanupCaSsoTickets(c *gin.Context) {
 func (a *CrossauthApi) GetCaSsoTicketStats(c *gin.Context) {
 	out, err := service.CaApp.GetCaSsoTicketStats()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)

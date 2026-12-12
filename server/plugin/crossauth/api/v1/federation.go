@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/model"
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // saveFederationReq 对接配置请求（密钥明文仅入口，密文落库不回显）
@@ -35,7 +36,7 @@ func (a *CrossauthApi) SaveCaFederation(c *gin.Context) {
 	}
 	out, err := service.CaApp.SaveCaFederation(&in.CaFederation, in.Secret)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -51,7 +52,7 @@ func (a *CrossauthApi) SaveCaFederation(c *gin.Context) {
 func (a *CrossauthApi) GetCaFederations(c *gin.Context) {
 	list, err := service.CaApp.GetCaFederations()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -73,7 +74,7 @@ func (a *CrossauthApi) GetCaSyncUsers(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.CaApp.GetCaSyncUsers(c.Query("school"), c.Query("identityStatus"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -91,7 +92,7 @@ func (a *CrossauthApi) RunCaSyncTask(c *gin.Context) {
 	federationId, _ := strconv.ParseUint(c.Query("federationId"), 10, 64)
 	out, err := service.CaApp.RunCaSyncTask(uint(federationId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "执行完成", c)
@@ -113,7 +114,7 @@ func (a *CrossauthApi) GetCaSyncTasks(c *gin.Context) {
 	federationId, _ := strconv.ParseUint(c.Query("federationId"), 10, 64)
 	list, total, err := service.CaApp.GetCaSyncTasks(uint(federationId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

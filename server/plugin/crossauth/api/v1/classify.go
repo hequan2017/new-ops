@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/crossauth/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // classifyScanReq 扫描请求
@@ -31,7 +32,7 @@ func (a *CrossauthApi) ScanCaClassify(c *gin.Context) {
 	}
 	out, err := service.CaApp.ScanCaClassify(in.Items)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "扫描失败")
 		return
 	}
 	response.OkWithDetailed(out, "扫描完成", c)
@@ -49,7 +50,7 @@ func (a *CrossauthApi) ScanCaClassify(c *gin.Context) {
 func (a *CrossauthApi) GetCaClassifyResults(c *gin.Context) {
 	list, err := service.CaApp.GetCaClassifyResults(c.Query("level"), c.Query("category"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
