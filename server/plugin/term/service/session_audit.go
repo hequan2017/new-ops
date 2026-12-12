@@ -7,61 +7,59 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/model/common/request"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/plugin/term/model"
 )
 
 // TermAuditService 会话审计服务
-type TermAuditService struct{}
+type TermAuditService struct{ serviceBase }
 
 // TermAudit 审计服务实例（桥接与 API 查询共用）
 var TermAudit = new(TermAuditService)
 
 // StartSession 创建会话记录
 func (s *TermAuditService) StartSession(sess *model.TermSession) error {
-	return global.GVA_DB.Create(sess).Error
+	if err := s.repo.CreateSession(s.dbh(), sess); err != nil {
+		return errx.Wrap(ErrCodeTermStore, "创建会话记录失败", err)
+	}
+	return nil
 }
 
 // EndSession 结束会话
 func (s *TermAuditService) EndSession(id uint) {
 	now := time.Now()
-	global.GVA_DB.Model(&model.TermSession{}).Where("id = ?", id).
-		Updates(map[string]any{"status": model.TermSessionFinished, "ended_at": &now})
+	// 会话收尾为附随写（无返回值通道）：落库失败不改变断开流程，沿用原实现的忽略口径
+	_ = s.repo.UpdateSessionEnded(s.dbh(), id, model.TermSessionFinished, &now)
 }
 
 // AppendStream 落一条流镜像（桥接侧直接调用，量可控）
 func (s *TermAuditService) AppendStream(sessionID uint, seq int64, direction uint8, payload string) error {
-	return global.GVA_DB.Create(&model.TermSessionStream{
+	if err := s.repo.CreateSessionStream(s.dbh(), &model.TermSessionStream{
 		SessionID: sessionID, Seq: seq, Direction: direction, Payload: payload,
-	}).Error
+	}); err != nil {
+		return errx.Wrap(ErrCodeTermStore, "落流镜像失败", err)
+	}
+	return nil
 }
 
 // AppendCommand 落一条命令抽取
 func (s *TermAuditService) AppendCommand(sessionID uint, seq int64, command string) error {
-	return global.GVA_DB.Create(&model.TermSessionCommand{
+	if err := s.repo.CreateSessionCommand(s.dbh(), &model.TermSessionCommand{
 		SessionID: sessionID, Seq: seq, Command: command,
-	}).Error
+	}); err != nil {
+		return errx.Wrap(ErrCodeTermStore, "落命令记录失败", err)
+	}
+	return nil
 }
 
 // GetSessionList 会话分页列表
 func (s *TermAuditService) GetSessionList(info request.PageInfo, username, status, keyword string) (list []*model.TermSession, total int64, err error) {
-	db := global.GVA_DB.Model(&model.TermSession{})
-	if username != "" {
-		db = db.Where("username LIKE ?", "%"+username+"%")
+	list, total, err = s.repo.SessionPage(s.dbh(), info, username, status, keyword)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeTermStore, "查询会话列表失败", err)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("hostname LIKE ? OR ip LIKE ?", kw, kw)
-	}
-	if err = db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err = db.Scopes(info.Paginate()).Order("id DESC").Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 const sessionStreamPageSize = 2000 // 流镜像单批上限
@@ -70,25 +68,24 @@ const sessionStreamPageSize = 2000 // 流镜像单批上限
 // 原一次性 Limit(20000) 静默截断：刷屏几分钟即超限，超出部分丢失且一次性
 // Find+序列化内存峰值可达百 MB 级；改为按 sessionStreamPageSize 游标翻页。
 func (s *TermAuditService) GetSessionStreams(sessionID uint, afterSeq int64) (list []*model.TermSessionStream, hasMore bool, err error) {
-	db := global.GVA_DB.Where("session_id = ?", sessionID)
-	if afterSeq > 0 {
-		db = db.Where("seq > ?", afterSeq)
-	}
-	err = db.Order("seq ASC").Limit(sessionStreamPageSize + 1).Find(&list).Error
+	// 多取 1 条判断是否还有后续批
+	rows, err := s.repo.SessionStreamBatch(s.dbh(), sessionID, afterSeq, sessionStreamPageSize+1)
 	if err != nil {
-		return nil, false, err
+		return nil, false, errx.Wrap(ErrCodeTermStore, "查询会话流镜像失败", err)
 	}
-	if len(list) > sessionStreamPageSize {
-		list = list[:sessionStreamPageSize]
-		hasMore = true
+	if len(rows) > sessionStreamPageSize {
+		return rows[:sessionStreamPageSize], true, nil
 	}
-	return list, hasMore, nil
+	return rows, false, nil
 }
 
 // GetSessionCommands 会话命令列表
 func (s *TermAuditService) GetSessionCommands(sessionID uint) (list []*model.TermSessionCommand, err error) {
-	err = global.GVA_DB.Where("session_id = ?", sessionID).Order("seq ASC").Limit(5000).Find(&list).Error
-	return list, err
+	list, err = s.repo.SessionCommandList(s.dbh(), sessionID, 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeTermStore, "查询会话命令失败", err)
+	}
+	return list, nil
 }
 
 // ---------- 命令抽取纯逻辑（可单测） ----------

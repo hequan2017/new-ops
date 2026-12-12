@@ -11,6 +11,7 @@ import (
 
 	assetModel "github.com/hequan2017/new-ops/server/plugin/asset/model"
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // maxJumpDepth 跳板级联最大层数（不含目标主机，go-webssh 约定）
@@ -23,16 +24,12 @@ const (
 	ErrCodeJumpNoCredential = 1103
 )
 
-// TermError 带业务错误码的终端错误
-type TermError struct {
-	Code int
-	Msg  string
-}
-
-func (e *TermError) Error() string { return e.Msg }
+// TermError 带业务错误码的终端错误：类型别名为内核 errx.AppError，分段码经 errx.Respond 直达响应 code 字段
+// （既有调用点与类型断言零改动）
+type TermError = errx.AppError
 
 func newTermErr(code int, msg string) *TermError {
-	return &TermError{Code: code, Msg: msg}
+	return errx.New(code, msg)
 }
 
 // buildJumpChain 从目标主机沿 JumpHostID 向上收集级联链，返回 [目标, 跳板1, ..., 跳板N]

@@ -5,6 +5,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	service "github.com/hequan2017/new-ops/server/plugin/term/service"
 	"strconv"
 )
@@ -30,7 +31,7 @@ func (t *termSession) GetTermSessionList(c *gin.Context) {
 	}
 	list, total, err := service.Service.TermAuditService.GetSessionList(info, c.Query("username"), c.Query("status"), c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询会话列表失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{
@@ -55,7 +56,7 @@ func (t *termSession) GetTermSessionStreams(c *gin.Context) {
 	afterSeq, _ := strconv.ParseInt(c.DefaultQuery("afterSeq", "0"), 10, 64)
 	list, hasMore, err := service.Service.TermAuditService.GetSessionStreams(id, afterSeq)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询会话流镜像失败")
 		return
 	}
 	response.OkWithData(gin.H{"list": list, "hasMore": hasMore}, c)
@@ -77,7 +78,7 @@ func (t *termSession) GetTermSessionCommands(c *gin.Context) {
 	}
 	list, err := service.Service.TermAuditService.GetSessionCommands(id)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询会话命令失败")
 		return
 	}
 	response.OkWithData(list, c)
