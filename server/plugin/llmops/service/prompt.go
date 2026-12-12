@@ -3,14 +3,13 @@
 package service
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -44,55 +43,57 @@ func ValidateTemplateVars(content string, vars map[string]string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("[%d]缺少变量: %s", ErrCodePromptVarMiss, strings.Join(missing, ","))
+		return codeErrf(ErrCodePromptVarMiss, "缺少变量: %s", strings.Join(missing, ","))
 	}
 	return nil
 }
 
 // GetPrompts 模板列表
 func (s *LlmopsServiceStruct) GetPrompts() ([]model.LlmopsPromptTemplate, error) {
-	var list []model.LlmopsPromptTemplate
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindPromptTemplateList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询模板列表失败", err)
+	}
+	return list, nil
 }
 
 // SavePrompt 新建/更新模板（更新版本自增并快照旧内容）
 func (s *LlmopsServiceStruct) SavePrompt(in *model.LlmopsPromptTemplate) (*model.LlmopsPromptTemplate, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Content) == "" {
-		return nil, fmt.Errorf("[%d]模板名与内容必填", ErrCodePromptNotFound)
+		return nil, codeErr(ErrCodePromptNotFound, "模板名与内容必填")
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsPromptTemplate{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountPromptTemplateByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询模板重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]模板名已存在", ErrCodePromptNameDup)
+		return nil, codeErr(ErrCodePromptNameDup, "模板名已存在")
 	}
 	if in.ID > 0 {
 		var tpl model.LlmopsPromptTemplate
-		if err := global.GVA_DB.First(&tpl, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]模板不存在", ErrCodePromptNotFound)
+		if err := s.repo.FindPromptTemplateById(s.dbh(), in.ID, &tpl); err != nil {
+			return nil, codeErr(ErrCodePromptNotFound, "模板不存在")
 		}
 		newVer := tpl.Version + 1
-		err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(&tpl).Updates(map[string]any{
+		// 旧版须在更新前留存：Updates 会把新值回写到 tpl，更新后再取归档到的就是新版
+		oldVer, oldContent := tpl.Version, tpl.Content
+		err := s.dbh().Transaction(func(tx *gorm.DB) error {
+			if err := s.repo.UpdatePromptTemplateColumns(tx, &tpl, map[string]any{
 				"name": in.Name, "content": in.Content, "desc": in.Desc, "version": newVer,
-			}).Error; err != nil {
+			}); err != nil {
 				return err
 			}
-			return tx.Create(&model.LlmopsPromptVersion{TemplateId: tpl.ID, Version: tpl.Version, Content: tpl.Content}).Error
+			return s.repo.CreatePromptVersion(tx, &model.LlmopsPromptVersion{TemplateId: tpl.ID, Version: oldVer, Content: oldContent})
 		})
 		if err != nil {
-			return nil, err
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "保存模板失败", err)
 		}
 		tpl.Content, tpl.Version = in.Content, newVer
 		return &tpl, nil
 	}
 	in.Version = 1
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreatePromptTemplate(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建模板失败", err)
 	}
 	return in, nil
 }
@@ -100,21 +101,26 @@ func (s *LlmopsServiceStruct) SavePrompt(in *model.LlmopsPromptTemplate) (*model
 // DeletePrompt 删除模板（级联删版本快照）
 func (s *LlmopsServiceStruct) DeletePrompt(id uint) error {
 	var tpl model.LlmopsPromptTemplate
-	if err := global.GVA_DB.First(&tpl, id).Error; err != nil {
-		return fmt.Errorf("[%d]模板不存在", ErrCodePromptNotFound)
+	if err := s.repo.FindPromptTemplateById(s.dbh(), id, &tpl); err != nil {
+		return codeErr(ErrCodePromptNotFound, "模板不存在")
 	}
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("template_id = ?", id).Delete(&model.LlmopsPromptVersion{}).Error; err != nil {
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeletePromptVersionByTemplateId(tx, id); err != nil {
 			return err
 		}
-		return tx.Delete(&tpl).Error
+		return s.repo.DeletePromptTemplate(tx, &tpl)
 	})
-	return err
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除模板失败", err)
+	}
+	return nil
 }
 
 // GetPromptVersions 版本快照列表
 func (s *LlmopsServiceStruct) GetPromptVersions(templateId uint) ([]model.LlmopsPromptVersion, error) {
-	var list []model.LlmopsPromptVersion
-	err := global.GVA_DB.Where("template_id = ?", templateId).Order("version desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindPromptVersionListByTemplate(s.dbh(), templateId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询模板版本失败", err)
+	}
+	return list, nil
 }

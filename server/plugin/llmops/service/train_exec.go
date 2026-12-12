@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // appendTrainLog 追加带时间戳的日志段
@@ -25,14 +25,14 @@ func appendTrainLog(existing, section, body string) string {
 // StartTrainJob 启动任务：状态机推进 draft/failed/stopped→queued→running，渲染命令落日志
 func (s *LlmopsServiceStruct) StartTrainJob(jobId uint) (*model.LlmopsTrainJob, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, jobId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), jobId, &job); err != nil {
+		return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	switch job.Status {
 	case "succeeded":
-		return nil, fmt.Errorf("[%d]已成功任务不可再启动", ErrCodeTrainTrans)
+		return nil, codeErr(ErrCodeTrainTrans, "已成功任务不可再启动")
 	case "running":
-		return nil, fmt.Errorf("[%d]任务已在运行中", ErrCodeTrainTrans)
+		return nil, codeErr(ErrCodeTrainTrans, "任务已在运行中")
 	}
 	// 渲染（RLHF 链路校验在渲染链内）
 	rendered, err := s.RunTrainDryRun(jobId)
@@ -50,8 +50,8 @@ func (s *LlmopsServiceStruct) StartTrainJob(jobId uint) (*model.LlmopsTrainJob, 
 	}
 	startLog := appendTrainLog(rendered.LogText, "START（本地 dry-run 执行器，真实训练后端待接入）",
 		"任务已置 running；训练命令见上方渲染结果。")
-	if err := global.GVA_DB.Model(&job).Update("log_text", startLog).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateTrainJobLogText(s.dbh(), &job, startLog); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "写入任务启动日志失败", err)
 	}
 	job.Status = "running"
 	job.LogText = startLog
@@ -61,19 +61,19 @@ func (s *LlmopsServiceStruct) StartTrainJob(jobId uint) (*model.LlmopsTrainJob, 
 // StopTrainJob 停止任务：running→stopped 带原因
 func (s *LlmopsServiceStruct) StopTrainJob(jobId uint, reason string) (*model.LlmopsTrainJob, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, jobId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), jobId, &job); err != nil {
+		return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	if job.Status != "running" {
-		return nil, fmt.Errorf("[%d]仅运行中任务可停止（当前 %s）", ErrCodeTrainTrans, job.Status)
+		return nil, codeErrf(ErrCodeTrainTrans, "仅运行中任务可停止（当前 %s）", job.Status)
 	}
 	updated, err := s.TransitionTrainJob(jobId, "stopped", reason)
 	if err != nil {
 		return nil, err
 	}
 	stopLog := appendTrainLog(updated.LogText, "STOP", "任务已停止："+reason)
-	if err := global.GVA_DB.Model(&job).Update("log_text", stopLog).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateTrainJobLogText(s.dbh(), &job, stopLog); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "写入任务停止日志失败", err)
 	}
 	updated.LogText = stopLog
 	return updated, nil
@@ -82,8 +82,8 @@ func (s *LlmopsServiceStruct) StopTrainJob(jobId uint, reason string) (*model.Ll
 // GetTrainJobLog 任务执行日志
 func (s *LlmopsServiceStruct) GetTrainJobLog(jobId uint) (string, string, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, jobId).Error; err != nil {
-		return "", "", fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), jobId, &job); err != nil {
+		return "", "", codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	return job.LogText, job.Status, nil
 }

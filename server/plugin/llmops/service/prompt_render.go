@@ -3,10 +3,8 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -33,13 +31,13 @@ func (s *LlmopsServiceStruct) RenderPrompt(in *RenderPromptIn) (string, []string
 	content := strings.TrimSpace(in.Content)
 	if in.TemplateId > 0 {
 		var tpl model.LlmopsPromptTemplate
-		if err := global.GVA_DB.First(&tpl, in.TemplateId).Error; err != nil {
-			return "", nil, fmt.Errorf("[%d]模板不存在", ErrCodePromptNotFound)
+		if err := s.repo.FindPromptTemplateById(s.dbh(), in.TemplateId, &tpl); err != nil {
+			return "", nil, codeErr(ErrCodePromptNotFound, "模板不存在")
 		}
 		content = tpl.Content
 	}
 	if content == "" {
-		return "", nil, fmt.Errorf("[%d]templateId 与 content 至少提供一个", ErrCodePromptNotFound)
+		return "", nil, codeErr(ErrCodePromptNotFound, "templateId 与 content 至少提供一个")
 	}
 	rendered, err := RenderTemplate(content, in.Vars)
 	if err != nil {

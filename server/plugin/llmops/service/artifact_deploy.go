@@ -46,7 +46,7 @@ func artifactProviderLabel(art *model.LlmopsArtifact) string {
 // RegisterArtifactAsModel 产物一键注册为模型服务（走 SaveModel 全量校验）
 func (s *LlmopsServiceStruct) RegisterArtifactAsModel(in *ArtifactModelIn) (*model.LlmopsModel, error) {
 	if !ValidCapability(in.Capability) {
-		return nil, fmt.Errorf("[%d]不支持的能力标签: %s", ErrCodeModelCapBad, in.Capability)
+		return nil, codeErrf(ErrCodeModelCapBad, "不支持的能力标签: %s", in.Capability)
 	}
 	if err := ValidateModelBaseURL(in.BaseUrl); err != nil {
 		return nil, err

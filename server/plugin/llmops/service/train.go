@@ -3,11 +3,10 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -59,7 +58,7 @@ func ValidateHyperJSON(raw string) error {
 	}
 	var m map[string]any
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return fmt.Errorf("[%d]超参须为 JSON 对象: %w", ErrCodeTrainHyper, err)
+		return codeWrapf(ErrCodeTrainHyper, "超参须为 JSON 对象", err)
 	}
 	return nil
 }
@@ -83,56 +82,44 @@ func (s *LlmopsServiceStruct) GetTrainJobs(page, pageSize int, jobType, status s
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 10
 	}
-	db := global.GVA_DB.Model(&model.LlmopsTrainJob{})
-	if jobType != "" {
-		if !ValidTrainType(jobType) {
-			return nil, 0, fmt.Errorf("[%d]不支持的任务类型: %s", ErrCodeTrainTypeBad, jobType)
-		}
-		db = db.Where("type = ?", jobType)
+	if jobType != "" && !ValidTrainType(jobType) {
+		return nil, 0, codeErrf(ErrCodeTrainTypeBad, "不支持的任务类型: %s", jobType)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
+	list, total, err := s.repo.TrainJobPage(s.dbh(), jobType, status, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询训练任务失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.LlmopsTrainJob
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // SaveTrainJob 新建/更新任务（草稿态可改；名称唯一；超参即检）
 func (s *LlmopsServiceStruct) SaveTrainJob(in *TrainIn) (*model.LlmopsTrainJob, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidTrainType(in.Type) {
-		return nil, fmt.Errorf("[%d]名称必填且类型须为 sft_full/sft_lora/reward/rl/eval/compress", ErrCodeTrainTypeBad)
+		return nil, codeErr(ErrCodeTrainTypeBad, "名称必填且类型须为 sft_full/sft_lora/reward/rl/eval/compress")
 	}
 	if err := ValidateHyperJSON(in.HyperJSON); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsTrainJob{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountTrainJobByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询训练任务重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]任务名已存在", ErrCodeTrainNameDup)
+		return nil, codeErr(ErrCodeTrainNameDup, "任务名已存在")
 	}
 	if in.ID > 0 {
 		var job model.LlmopsTrainJob
-		if err := global.GVA_DB.First(&job, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+		if err := s.repo.FindTrainJobById(s.dbh(), in.ID, &job); err != nil {
+			return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 		}
 		if job.Status != "draft" {
-			return nil, fmt.Errorf("[%d]仅草稿态可编辑（当前 %s）", ErrCodeTrainTrans, job.Status)
+			return nil, codeErrf(ErrCodeTrainTrans, "仅草稿态可编辑（当前 %s）", job.Status)
 		}
-		err := global.GVA_DB.Model(&job).Updates(map[string]any{
+		if err := s.repo.UpdateTrainJobColumns(s.dbh(), &job, map[string]any{
 			"name": in.Name, "type": in.Type, "dataset_id": in.DatasetId,
 			"base_model": in.BaseModel, "hyper_json": in.HyperJSON, "pre_job_id": in.PreJobId,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新训练任务失败", err)
 		}
 		return &job, nil
 	}
@@ -140,8 +127,8 @@ func (s *LlmopsServiceStruct) SaveTrainJob(in *TrainIn) (*model.LlmopsTrainJob, 
 		Name: in.Name, Type: in.Type, DatasetId: in.DatasetId,
 		BaseModel: in.BaseModel, HyperJSON: in.HyperJSON, PreJobId: in.PreJobId, Status: "draft",
 	}
-	if err := global.GVA_DB.Create(job).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateTrainJob(s.dbh(), job); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建训练任务失败", err)
 	}
 	return job, nil
 }
@@ -149,18 +136,18 @@ func (s *LlmopsServiceStruct) SaveTrainJob(in *TrainIn) (*model.LlmopsTrainJob, 
 // TransitionTrainJob 状态流转（状态机校验 + 失败/停止写原因）
 func (s *LlmopsServiceStruct) TransitionTrainJob(id uint, to, reason string) (*model.LlmopsTrainJob, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), id, &job); err != nil {
+		return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	if !CanTransition(job.Status, to) {
-		return nil, fmt.Errorf("[%d]非法流转 %s → %s", ErrCodeTrainTrans, job.Status, to)
+		return nil, codeErrf(ErrCodeTrainTrans, "非法流转 %s → %s", job.Status, to)
 	}
 	updates := map[string]any{"status": to}
 	if reason != "" {
 		updates["err_msg"] = truncateSample(reason)
 	}
-	if err := global.GVA_DB.Model(&job).Updates(updates).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateTrainJobColumns(s.dbh(), &job, updates); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "流转训练任务状态失败", err)
 	}
 	job.Status = to
 	return &job, nil
@@ -169,11 +156,14 @@ func (s *LlmopsServiceStruct) TransitionTrainJob(id uint, to, reason string) (*m
 // DeleteTrainJob 删除任务（仅终态/草稿可删）
 func (s *LlmopsServiceStruct) DeleteTrainJob(id uint) error {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, id).Error; err != nil {
-		return fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), id, &job); err != nil {
+		return codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	if job.Status == "running" || job.Status == "queued" {
-		return fmt.Errorf("[%d]运行/排队中任务不可删除，请先停止", ErrCodeTrainTrans)
+		return codeErr(ErrCodeTrainTrans, "运行/排队中任务不可删除，请先停止")
 	}
-	return global.GVA_DB.Delete(&job).Error
+	if err := s.repo.DeleteTrainJob(s.dbh(), &job); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除训练任务失败", err)
+	}
+	return nil
 }

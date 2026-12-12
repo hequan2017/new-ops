@@ -16,6 +16,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -54,11 +55,11 @@ func buildPortSpecs(ports string) ([]string, error) {
 		}
 		host, _, err := containerSvc.ParsePortBinding(spec)
 		if err != nil {
-			return nil, fmt.Errorf("[%d]%w", ErrCodeDeployBad, err)
+			return nil, codeErrf(ErrCodeDeployBad, "%v", err)
 		}
 		hp, nerr := strconv.Atoi(host)
 		if nerr != nil || hp < 1 || hp > 65535 {
-			return nil, fmt.Errorf("[%d]宿主端口非法: %s", ErrCodeDeployBad, host)
+			return nil, codeErrf(ErrCodeDeployBad, "宿主端口非法: %s", host)
 		}
 		out = append(out, spec)
 	}
@@ -93,39 +94,38 @@ func deployContainerName(name string) string {
 
 // GetDeploys 部署列表
 func (s *LlmopsServiceStruct) GetDeploys() ([]model.LlmopsModelDeploy, error) {
-	var list []model.LlmopsModelDeploy
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindModelDeployList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询部署列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveDeployPlan 保存部署计划（镜像必填；端口/环境格式即检）
 func (s *LlmopsServiceStruct) SaveDeployPlan(in *DeployIn) (*model.LlmopsModelDeploy, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Image) == "" {
-		return nil, fmt.Errorf("[%d]部署名与镜像必填", ErrCodeDeployBad)
+		return nil, codeErr(ErrCodeDeployBad, "部署名与镜像必填")
 	}
 	if _, err := buildPortSpecs(in.Ports); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsModelDeploy{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountModelDeployByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询部署重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]部署名已存在", ErrCodeDeployBad)
+		return nil, codeErr(ErrCodeDeployBad, "部署名已存在")
 	}
 	if in.ID > 0 {
 		var d model.LlmopsModelDeploy
-		if err := global.GVA_DB.First(&d, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]部署不存在", ErrCodeDeployNotFound)
+		if err := s.repo.FindModelDeployById(s.dbh(), in.ID, &d); err != nil {
+			return nil, codeErr(ErrCodeDeployNotFound, "部署不存在")
 		}
-		err := global.GVA_DB.Model(&d).Updates(map[string]any{
+		if err := s.repo.UpdateModelDeployColumns(s.dbh(), &d, map[string]any{
 			"name": in.Name, "endpoint_id": in.EndpointId, "image": in.Image,
 			"ports": in.Ports, "envs": in.Envs, "base_url": in.BaseUrl, "notes": in.Notes,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "保存部署失败", err)
 		}
 		return &d, nil
 	}
@@ -133,8 +133,8 @@ func (s *LlmopsServiceStruct) SaveDeployPlan(in *DeployIn) (*model.LlmopsModelDe
 		Name: in.Name, EndpointId: in.EndpointId, Image: in.Image,
 		Ports: in.Ports, Envs: in.Envs, BaseUrl: in.BaseUrl, Notes: in.Notes, Status: "pending",
 	}
-	if err := global.GVA_DB.Create(d).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateModelDeploy(s.dbh(), d); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建部署失败", err)
 	}
 	return d, nil
 }
@@ -142,13 +142,16 @@ func (s *LlmopsServiceStruct) SaveDeployPlan(in *DeployIn) (*model.LlmopsModelDe
 // DeleteDeploy 删除部署计划（软删除；运行中容器不级联销毁，需先销毁）
 func (s *LlmopsServiceStruct) DeleteDeploy(id uint) error {
 	var d model.LlmopsModelDeploy
-	if err := global.GVA_DB.First(&d, id).Error; err != nil {
-		return fmt.Errorf("[%d]部署不存在", ErrCodeDeployNotFound)
+	if err := s.repo.FindModelDeployById(s.dbh(), id, &d); err != nil {
+		return codeErr(ErrCodeDeployNotFound, "部署不存在")
 	}
 	if d.Status == "running" || d.Status == "deploying" {
-		return fmt.Errorf("[%d]容器运行中(状态 %s)，请先销毁", ErrCodeDeployBad, d.Status)
+		return codeErrf(ErrCodeDeployBad, "容器运行中(状态 %s)，请先销毁", d.Status)
 	}
-	return global.GVA_DB.Delete(&d).Error
+	if err := s.repo.DeleteModelDeploy(s.dbh(), &d); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除部署失败", err)
+	}
+	return nil
 }
 
 // probeModelService 健康探测：/v1/models 兜底 /health，任意 HTTP 响应视为存活
@@ -173,17 +176,19 @@ func probeModelService(baseUrl string) error {
 // ExecuteDeploy 执行部署：建容器→探测→状态流转
 func (s *LlmopsServiceStruct) ExecuteDeploy(id uint) (*model.LlmopsModelDeploy, error) {
 	var d model.LlmopsModelDeploy
-	if err := global.GVA_DB.First(&d, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]部署不存在", ErrCodeDeployNotFound)
+	if err := s.repo.FindModelDeployById(s.dbh(), id, &d); err != nil {
+		return nil, codeErr(ErrCodeDeployNotFound, "部署不存在")
 	}
 	if d.EndpointId == 0 {
-		return nil, fmt.Errorf("[%d]请先选择容器接入点", ErrCodeDeployBad)
+		return nil, codeErr(ErrCodeDeployBad, "请先选择容器接入点")
 	}
 	ports, err := buildPortSpecs(d.Ports)
 	if err != nil {
 		return nil, err
 	}
-	global.GVA_DB.Model(&d).Updates(map[string]any{"status": "deploying", "err_msg": ""})
+	if err := s.repo.UpdateModelDeployColumns(s.dbh(), &d, map[string]any{"status": "deploying", "err_msg": ""}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "标记部署中失败", err)
+	}
 
 	req := containerSvc.CreateContainerReq{
 		EndpointID: d.EndpointId, Name: deployContainerName(d.Name), Image: d.Image,
@@ -192,8 +197,9 @@ func (s *LlmopsServiceStruct) ExecuteDeploy(id uint) (*model.LlmopsModelDeploy, 
 	}
 	containerId, err := containerSvc.Service.Endpoint.CreateContainer(d.EndpointId, req)
 	if err != nil {
-		global.GVA_DB.Model(&d).Updates(map[string]any{"status": "failed", "err_msg": truncateSample(err.Error())})
-		return nil, fmt.Errorf("[%d]容器创建失败: %w", ErrCodeDeployExec, err)
+		// 失败状态回写为附随落库：写失败不掩盖容器创建主错误
+		_ = s.repo.UpdateModelDeployColumns(s.dbh(), &d, map[string]any{"status": "failed", "err_msg": truncateSample(err.Error())})
+		return nil, codeWrapf(ErrCodeDeployExec, "容器创建失败", err)
 	}
 	status := "deploying"
 	errMsg := ""
@@ -203,8 +209,8 @@ func (s *LlmopsServiceStruct) ExecuteDeploy(id uint) (*model.LlmopsModelDeploy, 
 		status = "running"
 	}
 	updates := map[string]any{"container_id": containerId, "status": status, "err_msg": errMsg}
-	if err := global.GVA_DB.Model(&d).Updates(updates).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateModelDeployColumns(s.dbh(), &d, updates); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新部署状态失败", err)
 	}
 	d.ContainerId, d.Status, d.ErrMsg = containerId, status, errMsg
 	return &d, nil
@@ -213,8 +219,8 @@ func (s *LlmopsServiceStruct) ExecuteDeploy(id uint) (*model.LlmopsModelDeploy, 
 // DestroyDeploy 销毁部署：强删容器并回置 stopped
 func (s *LlmopsServiceStruct) DestroyDeploy(id uint) (*model.LlmopsModelDeploy, error) {
 	var d model.LlmopsModelDeploy
-	if err := global.GVA_DB.First(&d, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]部署不存在", ErrCodeDeployNotFound)
+	if err := s.repo.FindModelDeployById(s.dbh(), id, &d); err != nil {
+		return nil, codeErr(ErrCodeDeployNotFound, "部署不存在")
 	}
 	if d.ContainerId != "" && d.EndpointId > 0 {
 		if err := containerSvc.Service.Endpoint.ContainerAction(d.EndpointId, d.ContainerId, "remove", true); err != nil {
@@ -222,8 +228,8 @@ func (s *LlmopsServiceStruct) DestroyDeploy(id uint) (*model.LlmopsModelDeploy, 
 			global.GVA_LOG.Error(fmt.Sprintf("llmops 销毁容器失败 deploy=%d: %v", id, err))
 		}
 	}
-	if err := global.GVA_DB.Model(&d).Updates(map[string]any{"status": "stopped", "err_msg": "容器已销毁"}).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateModelDeployColumns(s.dbh(), &d, map[string]any{"status": "stopped", "err_msg": "容器已销毁"}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新部署状态失败", err)
 	}
 	d.Status = "stopped"
 	return &d, nil

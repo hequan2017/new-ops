@@ -6,7 +6,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
@@ -33,24 +32,24 @@ type skillGenOut struct {
 func ParseSkillGenOutput(text string) (*model.LlmopsSkill, error) {
 	obj, ok := extractJSONObject(text)
 	if !ok {
-		return nil, fmt.Errorf("[%d]技能生成解析失败", ErrCodeSkillGen)
+		return nil, codeErr(ErrCodeSkillGen, "技能生成解析失败")
 	}
 	var out skillGenOut
 	if err := json.Unmarshal([]byte(obj), &out); err != nil {
-		return nil, fmt.Errorf("[%d]技能生成解析失败: %w", ErrCodeSkillGen, err)
+		return nil, codeWrapf(ErrCodeSkillGen, "技能生成解析失败", err)
 	}
 	name := strings.TrimSpace(out.Name)
 	name = strings.Trim(name, "\"'，。 ")
 	r := []rune(name)
 	if len(r) == 0 {
-		return nil, fmt.Errorf("[%d]生成技能名为空", ErrCodeSkillGen)
+		return nil, codeErr(ErrCodeSkillGen, "生成技能名为空")
 	}
 	if len(r) > 32 {
 		name = string(r[:32])
 	}
 	defRaw := strings.TrimSpace(string(out.Def))
 	if defRaw == "" {
-		return nil, fmt.Errorf("[%d]生成技能定义缺失", ErrCodeSkillGen)
+		return nil, codeErr(ErrCodeSkillGen, "生成技能定义缺失")
 	}
 	if _, err := ParseSkillDef(defRaw); err != nil {
 		return nil, err
@@ -63,7 +62,7 @@ func ParseSkillGenOutput(text string) (*model.LlmopsSkill, error) {
 // CreateSkillFromDescription 零代码创建（chat 注入，重试一次）
 func (s *LlmopsServiceStruct) CreateSkillFromDescription(desc string) (*model.LlmopsSkill, error) {
 	if strings.TrimSpace(desc) == "" {
-		return nil, fmt.Errorf("[%d]需求描述不能为空", ErrCodeSkillGen)
+		return nil, codeErr(ErrCodeSkillGen, "需求描述不能为空")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatHTTPClient.Timeout)
 	defer cancel()

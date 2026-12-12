@@ -2,10 +2,8 @@
 package service
 
 import (
-	"fmt"
-
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 调度口径常量
@@ -33,11 +31,9 @@ func (s *LlmopsServiceStruct) AvgLatencies(modelIds []uint) map[uint]int64 {
 		return out
 	}
 	// 取每模型近 N 次 ok 记录的均值：先查窗口内记录再聚合（兼容无窗口函数的 MySQL 版本）
-	var logs []model.LlmopsModelCallLog
-	if err := global.GVA_DB.
-		Where("model_id IN ? AND ok = ?", modelIds, true).
-		Order("id desc").
-		Find(&logs).Error; err != nil {
+	// 读失败按无记录处理：时延统计是调度择优的旁路输入，失败退化为同分（方法无错误返回位）
+	logs, err := s.repo.FindModelCallLogOkList(s.dbh(), modelIds)
+	if err != nil {
 		return out
 	}
 	sum := make(map[uint]int64, len(modelIds))
@@ -60,14 +56,11 @@ func (s *LlmopsServiceStruct) AvgLatencies(modelIds []uint) map[uint]int64 {
 // SelectModel 按能力调度模型：DefaultFor 优先 → 其余按近 N 次成功调用时延均值择优
 func (s *LlmopsServiceStruct) SelectModel(capability string) (*model.LlmopsModel, error) {
 	if !ValidCapability(capability) {
-		return nil, fmt.Errorf("[%d]不支持的能力标签: %s", ErrCodeModelCapBad, capability)
+		return nil, codeErrf(ErrCodeModelCapBad, "不支持的能力标签: %s", capability)
 	}
-	var candidates []model.LlmopsModel
-	err := global.GVA_DB.Where("status = 'enabled'").
-		Where("capability LIKE ?", "%"+capability+"%").
-		Order("id").Find(&candidates).Error
+	candidates, err := s.repo.FindModelEnabledByCapability(s.dbh(), capability)
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询候选模型失败", err)
 	}
 	// LIKE 收敛后再精确校验能力标签（避免 chat 误匹配 chats 等）
 	var exact []model.LlmopsModel
@@ -77,7 +70,7 @@ func (s *LlmopsServiceStruct) SelectModel(capability string) (*model.LlmopsModel
 		}
 	}
 	if len(exact) == 0 {
-		return nil, fmt.Errorf("[%d]无可用 %s 模型，请先注册", ErrCodeGatewayCap, capability)
+		return nil, codeErrf(ErrCodeGatewayCap, "无可用 %s 模型，请先注册", capability)
 	}
 	// DefaultFor 优先
 	var ids []uint
@@ -94,5 +87,5 @@ func (s *LlmopsServiceStruct) SelectModel(capability string) (*model.LlmopsModel
 			return &m, nil
 		}
 	}
-	return nil, fmt.Errorf("[%d]无可用 %s 模型", ErrCodeGatewayCap, capability)
+	return nil, codeErrf(ErrCodeGatewayCap, "无可用 %s 模型", capability)
 }

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -36,7 +36,7 @@ type TrainHyperParams struct {
 // sanitizeTrainArg 字符串插值防注入（shell 元字符与控制符拒绝）
 func sanitizeTrainArg(s string) error {
 	if strings.ContainsAny(s, ";&|`$()<>\n\r\\\"'") {
-		return fmt.Errorf("[%d]参数含非法字符: %q", ErrCodeTrainRender, s)
+		return codeErrf(ErrCodeTrainRender, "参数含非法字符: %q", s)
 	}
 	return nil
 }
@@ -46,7 +46,7 @@ func ParseHyper(raw string) (*TrainHyperParams, error) {
 	p := &TrainHyperParams{}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), p); err != nil {
-			return nil, fmt.Errorf("[%d]超参解析失败: %w", ErrCodeTrainRender, err)
+			return nil, codeWrapf(ErrCodeTrainRender, "超参解析失败", err)
 		}
 	}
 	// 缺省值
@@ -84,7 +84,7 @@ func ParseHyper(raw string) (*TrainHyperParams, error) {
 		return nil, err
 	}
 	if p.MixedPrecision != "bf16" && p.MixedPrecision != "fp16" && p.MixedPrecision != "off" {
-		return nil, fmt.Errorf("[%d]mixedPrecision 仅支持 bf16/fp16/off", ErrCodeTrainRender)
+		return nil, codeErr(ErrCodeTrainRender, "mixedPrecision 仅支持 bf16/fp16/off")
 	}
 	if p.LoraR <= 0 {
 		p.LoraR = 8
@@ -96,7 +96,7 @@ func ParseHyper(raw string) (*TrainHyperParams, error) {
 		p.LoraDropout = 0.05
 	}
 	if p.ZeroStage < 0 || p.ZeroStage > 3 {
-		return nil, fmt.Errorf("[%d]zeroStage 仅支持 0-3", ErrCodeTrainRender)
+		return nil, codeErr(ErrCodeTrainRender, "zeroStage 仅支持 0-3")
 	}
 	return p, nil
 }
@@ -111,7 +111,7 @@ func RenderTrainCommandEx(jobType string, p *TrainHyperParams, datasetPath, base
 	switch jobType {
 	case "sft_full", "sft_lora", "reward", "rl":
 	default:
-		return "", fmt.Errorf("[%d]任务类型 %s 的渲染器尚未接入", ErrCodeTrainRender, jobType)
+		return "", codeErrf(ErrCodeTrainRender, "任务类型 %s 的渲染器尚未接入", jobType)
 	}
 	if err := sanitizeTrainArg(datasetPath); err != nil {
 		return "", err
@@ -143,7 +143,7 @@ func RenderTrainCommandEx(jobType string, p *TrainHyperParams, datasetPath, base
 		fmt.Fprintf(&sb, " --loss sequence_pairwise") // 奖励模型配对损失口径
 	case "rl":
 		if rewardModelPath == "" {
-			return "", fmt.Errorf("[%d]RL 阶段必须提供奖励模型路径", ErrCodeTrainRender)
+			return "", codeErr(ErrCodeTrainRender, "RL 阶段必须提供奖励模型路径")
 		}
 		fmt.Fprintf(&sb, " --reward_model_path %s", rewardModelPath)
 	}
@@ -153,8 +153,8 @@ func RenderTrainCommandEx(jobType string, p *TrainHyperParams, datasetPath, base
 // RunTrainDryRun 任务 dry-run：渲染命令落 LogText（状态不变，真实执行由启动条目接入）
 func (s *LlmopsServiceStruct) RunTrainDryRun(jobId uint) (*model.LlmopsTrainJob, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, jobId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), jobId, &job); err != nil {
+		return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	p, err := ParseHyper(job.HyperJSON)
 	if err != nil {
@@ -175,14 +175,14 @@ func (s *LlmopsServiceStruct) RunTrainDryRun(jobId uint) (*model.LlmopsTrainJob,
 			return nil, err
 		}
 		logText := "# dry-run 渲染（压缩·占位执行器，真实后端待接入）\n" + cmd
-		if err := global.GVA_DB.Model(&job).Update("log_text", logText).Error; err != nil {
-			return nil, err
+		if err := s.repo.UpdateTrainJobLogText(s.dbh(), &job, logText); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "写入 dry-run 渲染日志失败", err)
 		}
 		job.LogText = logText
 		return &job, nil
 	}
 	if job.BaseModel == "" {
-		return nil, fmt.Errorf("[%d]基座模型不能为空", ErrCodeTrainRender)
+		return nil, codeErr(ErrCodeTrainRender, "基座模型不能为空")
 	}
 	// 数据集联动校验（存在性+用途匹配；K04）
 	if job.DatasetId > 0 {
@@ -206,8 +206,8 @@ func (s *LlmopsServiceStruct) RunTrainDryRun(jobId uint) (*model.LlmopsTrainJob,
 		return nil, err
 	}
 	logText := "# dry-run 渲染（本地模式不执行）\n" + cmd
-	if err := global.GVA_DB.Model(&job).Update("log_text", logText).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateTrainJobLogText(s.dbh(), &job, logText); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "写入 dry-run 渲染日志失败", err)
 	}
 	job.LogText = logText
 	return &job, nil

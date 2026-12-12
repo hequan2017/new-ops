@@ -4,9 +4,6 @@
 package service
 
 import (
-	"fmt"
-
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -19,17 +16,17 @@ func ValidateRlhfTypes(jobType, preType, preStatus string, hasPre bool) error {
 	switch jobType {
 	case "rl":
 		if !hasPre {
-			return fmt.Errorf("[%d]RL 阶段必须挂前置奖励模型任务(preJobId)", ErrCodeRlhfChain)
+			return codeErr(ErrCodeRlhfChain, "RL 阶段必须挂前置奖励模型任务(preJobId)")
 		}
 		if preType != "reward" {
-			return fmt.Errorf("[%d]RL 前置任务须为 reward 类型（当前 %s）", ErrCodeRlhfChain, preType)
+			return codeErrf(ErrCodeRlhfChain, "RL 前置任务须为 reward 类型（当前 %s）", preType)
 		}
 		if preStatus != "succeeded" {
-			return fmt.Errorf("[%d]前置奖励任务未完成（状态 %s），不可启动 RL", ErrCodeRlhfChain, preStatus)
+			return codeErrf(ErrCodeRlhfChain, "前置奖励任务未完成（状态 %s），不可启动 RL", preStatus)
 		}
 	case "reward":
 		if hasPre && preType != "sft_full" && preType != "sft_lora" {
-			return fmt.Errorf("[%d]reward 前置须为 SFT 任务（当前 %s）", ErrCodeRlhfChain, preType)
+			return codeErrf(ErrCodeRlhfChain, "reward 前置须为 SFT 任务（当前 %s）", preType)
 		}
 	}
 	return nil
@@ -38,14 +35,14 @@ func ValidateRlhfTypes(jobType, preType, preStatus string, hasPre bool) error {
 // ResolveRlhfPreJob 解析 RL 前置奖励任务（存在性+类型+状态三重校验，返回前置任务）
 func (s *LlmopsServiceStruct) ResolveRlhfPreJob(jobId, preJobId uint) (*model.LlmopsTrainJob, error) {
 	if preJobId == 0 {
-		return nil, fmt.Errorf("[%d]RL 阶段必须挂前置奖励模型任务(preJobId)", ErrCodeRlhfChain)
+		return nil, codeErr(ErrCodeRlhfChain, "RL 阶段必须挂前置奖励模型任务(preJobId)")
 	}
 	if preJobId == jobId {
-		return nil, fmt.Errorf("[%d]前置任务不可为自身", ErrCodeRlhfChain)
+		return nil, codeErr(ErrCodeRlhfChain, "前置任务不可为自身")
 	}
 	var pre model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&pre, preJobId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]前置奖励任务不存在", ErrCodeRlhfChain)
+	if err := s.repo.FindTrainJobById(s.dbh(), preJobId, &pre); err != nil {
+		return nil, codeErr(ErrCodeRlhfChain, "前置奖励任务不存在")
 	}
 	if err := ValidateRlhfTypes("rl", pre.Type, pre.Status, true); err != nil {
 		return nil, err

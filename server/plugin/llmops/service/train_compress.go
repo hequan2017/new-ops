@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -35,7 +35,7 @@ func ParseCompressSpec(raw string) (*CompressSpec, error) {
 	var cs CompressSub
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), &cs); err != nil {
-			return nil, fmt.Errorf("[%d]压缩规格解析失败: %w", ErrCodeCompress, err)
+			return nil, codeWrapf(ErrCodeCompress, "压缩规格解析失败", err)
 		}
 	}
 	spec := &cs.CompressSpec
@@ -49,7 +49,7 @@ func ParseCompressSpec(raw string) (*CompressSpec, error) {
 		}
 	case "prune":
 		if spec.Sparsity <= 0 || spec.Sparsity >= 1 {
-			return nil, fmt.Errorf("[%d]剪枝稀疏度须在 (0,1): %v", ErrCodeCompress, spec.Sparsity)
+			return nil, codeErrf(ErrCodeCompress, "剪枝稀疏度须在 (0,1): %v", spec.Sparsity)
 		}
 	case "distill":
 		if err := sanitizeTrainArg(spec.TeacherModel); err != nil {
@@ -59,7 +59,7 @@ func ParseCompressSpec(raw string) (*CompressSpec, error) {
 			spec.Temperature = 2.0
 		}
 	default:
-		return nil, fmt.Errorf("[%d]不支持的压缩方法: %s", ErrCodeCompress, spec.Method)
+		return nil, codeErrf(ErrCodeCompress, "不支持的压缩方法: %s", spec.Method)
 	}
 	return spec, nil
 }
@@ -85,7 +85,7 @@ func RenderCompressCommand(spec *CompressSpec, p *TrainHyperParams, basePath str
 // RegisterArtifact 产物登记（路径必填 + 防注入）
 func (s *LlmopsServiceStruct) RegisterArtifact(in *model.LlmopsArtifact) (*model.LlmopsArtifact, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Path) == "" {
-		return nil, fmt.Errorf("[%d]产物名与路径必填", ErrCodeCompress)
+		return nil, codeErr(ErrCodeCompress, "产物名与路径必填")
 	}
 	if err := sanitizeTrainArg(in.Path); err != nil {
 		return nil, err
@@ -95,35 +95,37 @@ func (s *LlmopsServiceStruct) RegisterArtifact(in *model.LlmopsArtifact) (*model
 			return nil, err
 		}
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateArtifact(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "登记产物失败", err)
 	}
 	return in, nil
 }
 
 // GetArtifacts 产物列表
 func (s *LlmopsServiceStruct) GetArtifacts() ([]model.LlmopsArtifact, error) {
-	var list []model.LlmopsArtifact
-	err := global.GVA_DB.Order("id desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindArtifactList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询产物列表失败", err)
+	}
+	return list, nil
 }
 
 // DeleteArtifact 产物删除
 func (s *LlmopsServiceStruct) DeleteArtifact(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsArtifact{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteArtifact(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除产物失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]产物不存在", ErrCodeCompress)
+	if rows == 0 {
+		return codeErr(ErrCodeCompress, "产物不存在")
 	}
 	return nil
 }
 
 // GetArtifactById 按 ID 取产物（供注册链路复用）
 func (s *LlmopsServiceStruct) GetArtifactById(id uint, out *model.LlmopsArtifact) error {
-	if err := global.GVA_DB.First(out, id).Error; err != nil {
-		return fmt.Errorf("[%d]产物不存在", ErrCodeCompress)
+	if err := s.repo.FindArtifactById(s.dbh(), id, out); err != nil {
+		return codeErr(ErrCodeCompress, "产物不存在")
 	}
 	return nil
 }

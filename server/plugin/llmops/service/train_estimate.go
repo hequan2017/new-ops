@@ -5,10 +5,8 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -50,7 +48,7 @@ func avgSampleChars(content string) float64 {
 // EstimateTrain 训练估算（纯函数，测试锚点）
 func EstimateTrain(sampleCount int, avgChars float64, epochs, gpuNum int, unitPrice float64) (*TrainEstimate, error) {
 	if sampleCount <= 0 {
-		return nil, fmt.Errorf("[%d]样本数为 0，无法估算", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "样本数为 0，无法估算")
 	}
 	if epochs <= 0 {
 		epochs = 3
@@ -75,18 +73,18 @@ func EstimateTrain(sampleCount int, avgChars float64, epochs, gpuNum int, unitPr
 // GetTrainEstimate 任务估算入口：datasetId 引用的数据集实际内容统计
 func (s *LlmopsServiceStruct) GetTrainEstimate(jobId uint) (*TrainEstimate, error) {
 	var job model.LlmopsTrainJob
-	if err := global.GVA_DB.First(&job, jobId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]任务不存在", ErrCodeTrainNotFound)
+	if err := s.repo.FindTrainJobById(s.dbh(), jobId, &job); err != nil {
+		return nil, codeErr(ErrCodeTrainNotFound, "任务不存在")
 	}
 	if job.DatasetId == 0 {
-		return nil, fmt.Errorf("[%d]任务未挂数据集，无法估算", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "任务未挂数据集，无法估算")
 	}
-	var d model.LlmopsDataset
-	if err := global.GVA_DB.First(&d, job.DatasetId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]数据集不存在", ErrCodeDatasetBad)
+	d, err := s.repo.FindDatasetByID(s.dbh(), job.DatasetId)
+	if err != nil {
+		return nil, codeErr(ErrCodeDatasetBad, "数据集不存在")
 	}
 	if strings.TrimSpace(d.Content) == "" {
-		return nil, fmt.Errorf("[%d]数据集内容为空", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "数据集内容为空")
 	}
 	hyper, _ := ParseHyper(job.HyperJSON)
 	sampleCount := CountDatasetSamples(d.Content, "jsonl")

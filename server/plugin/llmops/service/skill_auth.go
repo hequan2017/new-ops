@@ -15,6 +15,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -46,15 +47,17 @@ func VerifyTokenHash(plain, stored string) bool {
 // CreateSkillToken 创建令牌（明文仅本次返回）
 func (s *LlmopsServiceStruct) CreateSkillToken(name string, rateLimit int) (*model.LlmopsSkillToken, string, error) {
 	if strings.TrimSpace(name) == "" {
-		return nil, "", fmt.Errorf("[%d]令牌名不能为空", ErrCodeTokenBad)
+		return nil, "", codeErr(ErrCodeTokenBad, "令牌名不能为空")
 	}
 	if rateLimit <= 0 || rateLimit > 1000 {
 		rateLimit = 10
 	}
-	var count int64
-	global.GVA_DB.Model(&model.LlmopsSkillToken{}).Where("name = ?", name).Count(&count)
+	count, err := s.repo.CountSkillTokenByName(s.dbh(), name)
+	if err != nil {
+		return nil, "", errx.Wrap(ErrCodeLlmopsStore, "查询令牌重名失败", err)
+	}
 	if count > 0 {
-		return nil, "", fmt.Errorf("[%d]令牌名已存在", ErrCodeTokenBad)
+		return nil, "", codeErr(ErrCodeTokenBad, "令牌名已存在")
 	}
 	plain, err := GenerateTokenPlain()
 	if err != nil {
@@ -63,27 +66,29 @@ func (s *LlmopsServiceStruct) CreateSkillToken(name string, rateLimit int) (*mod
 	t := &model.LlmopsSkillToken{
 		Name: name, TokenHash: HashToken(plain), Prefix: plain[:4], RateLimit: rateLimit, Status: "enabled",
 	}
-	if err := global.GVA_DB.Create(t).Error; err != nil {
-		return nil, "", err
+	if err := s.repo.CreateSkillToken(s.dbh(), t); err != nil {
+		return nil, "", errx.Wrap(ErrCodeLlmopsStore, "创建令牌失败", err)
 	}
 	return t, plain, nil
 }
 
 // GetSkillTokens 令牌列表
 func (s *LlmopsServiceStruct) GetSkillTokens() ([]model.LlmopsSkillToken, error) {
-	var list []model.LlmopsSkillToken
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindSkillTokenList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询令牌列表失败", err)
+	}
+	return list, nil
 }
 
 // RevokeSkillToken 吊销令牌
 func (s *LlmopsServiceStruct) RevokeSkillToken(id uint) error {
-	res := global.GVA_DB.Model(&model.LlmopsSkillToken{}).Where("id = ?", id).Update("status", "revoked")
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.UpdateSkillTokenStatus(s.dbh(), id, "revoked")
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "吊销令牌失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]令牌不存在", ErrCodeTokenBad)
+	if rows == 0 {
+		return codeErr(ErrCodeTokenBad, "令牌不存在")
 	}
 	return nil
 }
@@ -132,18 +137,18 @@ func (l *rateLimiter) Allow(key string, rate int) bool {
 // VerifySkillToken 令牌校验（存在+启用+哈希匹配）
 func (s *LlmopsServiceStruct) VerifySkillToken(plain string) (*model.LlmopsSkillToken, error) {
 	if len(plain) != 32 {
-		return nil, fmt.Errorf("[%d]令牌格式非法", ErrCodeTokenBad)
+		return nil, codeErr(ErrCodeTokenBad, "令牌格式非法")
 	}
-	var candidates []model.LlmopsSkillToken
-	if err := global.GVA_DB.Where("status = 'enabled'").Find(&candidates).Error; err != nil {
-		return nil, err
+	candidates, err := s.repo.FindSkillTokenEnabledList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询令牌失败", err)
 	}
 	for i := range candidates {
 		if VerifyTokenHash(plain, candidates[i].TokenHash) {
 			return &candidates[i], nil
 		}
 	}
-	return nil, fmt.Errorf("[%d]令牌无效或已吊销", ErrCodeTokenBad)
+	return nil, codeErr(ErrCodeTokenBad, "令牌无效或已吊销")
 }
 
 // SkillCallWithAuth 开放调用入口：校验→限流→沙箱执行→审计留痕
@@ -153,12 +158,12 @@ func (s *LlmopsServiceStruct) SkillCallWithAuth(tokenPlain, toolName, argsJSON s
 		return "", err
 	}
 	if !skillLimiter.Allow(fmt.Sprintf("token-%d", token.ID), token.RateLimit) {
-		return "", fmt.Errorf("[%d]触发限流(%d/s)，请稍后重试", ErrCodeRateLimited, token.RateLimit)
+		return "", codeErrf(ErrCodeRateLimited, "触发限流(%d/s)，请稍后重试", token.RateLimit)
 	}
 	tool, ok := GetAgentTool(toolName)
 	if !ok {
 		s.recordSkillCall(token.ID, toolName, SanitizeArgs(argsJSON, nil), false, 0, "工具不存在")
-		return "", fmt.Errorf("[%d]工具不存在: %s", ErrCodeMcpNotFound, toolName)
+		return "", codeErrf(ErrCodeMcpNotFound, "工具不存在: %s", toolName)
 	}
 	started := time.Now()
 	_, result, callErr := RunToolSandboxed(tool, argsJSON, SandboxConfig{})
@@ -183,9 +188,10 @@ func (s *LlmopsServiceStruct) recordSkillCall(tokenId uint, skill, argsMasked st
 	if len([]rune(argsMasked)) > 2000 {
 		argsMasked = string([]rune(argsMasked)[:2000])
 	}
-	if err := global.GVA_DB.Create(&model.LlmopsSkillCallLog{
+	// 审计日志为旁路留痕：写失败仅记运行日志，不阻断调用主流程
+	if err := s.repo.CreateSkillCallLog(s.dbh(), &model.LlmopsSkillCallLog{
 		TokenId: tokenId, Skill: skill, ArgsMasked: argsMasked, Ok: ok, LatencyMs: latencyMs, ErrMsg: errMsg,
-	}).Error; err != nil {
+	}); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("llmops 技能审计日志写入失败: %v", err))
 	}
 }
@@ -198,15 +204,9 @@ func (s *LlmopsServiceStruct) GetSkillCallLogs(page, pageSize int, tokenId uint)
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.LlmopsSkillCallLog{})
-	if tokenId > 0 {
-		db = db.Where("token_id = ?", tokenId)
+	list, total, err := s.repo.SkillCallLogPage(s.dbh(), tokenId, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询审计日志失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.LlmopsSkillCallLog
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

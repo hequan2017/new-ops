@@ -5,11 +5,10 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -44,23 +43,23 @@ func marshalSkillPackage(skills []model.LlmopsSkill) string {
 func ParseSkillPackage(raw string) ([]pkgSkill, error) {
 	var pkg skillPkg
 	if err := json.Unmarshal([]byte(raw), &pkg); err != nil {
-		return nil, fmt.Errorf("[%d]技能包格式非法: %w", ErrCodeSkillPkg, err)
+		return nil, codeWrapf(ErrCodeSkillPkg, "技能包格式非法", err)
 	}
 	if pkg.Version != 1 {
-		return nil, fmt.Errorf("[%d]不支持的包版本: %d", ErrCodeSkillPkg, pkg.Version)
+		return nil, codeErrf(ErrCodeSkillPkg, "不支持的包版本: %d", pkg.Version)
 	}
 	if len(pkg.Skills) == 0 {
-		return nil, fmt.Errorf("[%d]技能包为空", ErrCodeSkillPkg)
+		return nil, codeErr(ErrCodeSkillPkg, "技能包为空")
 	}
 	for i := range pkg.Skills {
 		s := &pkg.Skills[i]
 		s.Name = strings.TrimSpace(s.Name)
 		s.DefJSON = strings.TrimSpace(s.DefJSON)
 		if s.Name == "" {
-			return nil, fmt.Errorf("[%d]第 %d 个技能名为空", ErrCodeSkillPkg, i+1)
+			return nil, codeErrf(ErrCodeSkillPkg, "第 %d 个技能名为空", i+1)
 		}
 		if _, err := ParseSkillDef(s.DefJSON); err != nil {
-			return nil, fmt.Errorf("[%d]技能 %s 定义非法: %w", ErrCodeSkillPkg, s.Name, err)
+			return nil, codeWrapf(ErrCodeSkillPkg, "技能 %s 定义非法", err, s.Name)
 		}
 	}
 	return pkg.Skills, nil
@@ -85,14 +84,14 @@ func importPlan(existing map[string]bool, skills []pkgSkill, overwrite bool) (to
 // ExportSkillPackage 按导出 ID 列表打包
 func (s *LlmopsServiceStruct) ExportSkillPackage(ids []uint) (string, error) {
 	if len(ids) == 0 {
-		return "", fmt.Errorf("[%d]未选择导出技能", ErrCodeSkillPkg)
+		return "", codeErr(ErrCodeSkillPkg, "未选择导出技能")
 	}
-	var skills []model.LlmopsSkill
-	if err := global.GVA_DB.Where("id IN ?", ids).Find(&skills).Error; err != nil {
-		return "", err
+	skills, err := s.repo.FindSkillByIdList(s.dbh(), ids)
+	if err != nil {
+		return "", errx.Wrap(ErrCodeLlmopsStore, "查询导出技能失败", err)
 	}
 	if len(skills) == 0 {
-		return "", fmt.Errorf("[%d]导出技能不存在", ErrCodeSkillNotFound)
+		return "", codeErr(ErrCodeSkillNotFound, "导出技能不存在")
 	}
 	return marshalSkillPackage(skills), nil
 }
@@ -103,9 +102,9 @@ func (s *LlmopsServiceStruct) ImportSkillPackage(raw string, overwrite bool) (im
 	if err != nil {
 		return 0, nil, err
 	}
-	var existList []model.LlmopsSkill
-	if err := global.GVA_DB.Find(&existList).Error; err != nil {
-		return 0, nil, err
+	existList, err := s.repo.FindSkillAll(s.dbh())
+	if err != nil {
+		return 0, nil, errx.Wrap(ErrCodeLlmopsStore, "查询既有技能失败", err)
 	}
 	existing := make(map[string]bool, len(existList))
 	for _, e := range existList {
@@ -117,15 +116,15 @@ func (s *LlmopsServiceStruct) ImportSkillPackage(raw string, overwrite bool) (im
 			Name: toCreate[i].Name, Type: "extended", Desc: toCreate[i].Desc,
 			DefJSON: toCreate[i].DefJSON, Status: "enabled",
 		}
-		if err := global.GVA_DB.Create(sk).Error; err != nil {
-			return imported, conflicts, err
+		if err := s.repo.CreateSkill(s.dbh(), sk); err != nil {
+			return imported, conflicts, errx.Wrap(ErrCodeLlmopsStore, "导入技能落库失败", err)
 		}
 		imported++
 	}
 	for i := range toUpdate {
-		if err := global.GVA_DB.Model(&model.LlmopsSkill{}).Where("name = ?", toUpdate[i].Name).
-			Updates(map[string]any{"desc": toUpdate[i].Desc, "def_json": toUpdate[i].DefJSON}).Error; err != nil {
-			return imported, conflicts, err
+		if err := s.repo.UpdateSkillColumnsByName(s.dbh(), toUpdate[i].Name,
+			map[string]any{"desc": toUpdate[i].Desc, "def_json": toUpdate[i].DefJSON}); err != nil {
+			return imported, conflicts, errx.Wrap(ErrCodeLlmopsStore, "覆盖更新技能失败", err)
 		}
 		imported++
 	}

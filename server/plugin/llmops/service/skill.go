@@ -11,6 +11,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -46,13 +47,13 @@ type SkillDef struct {
 func ParseSkillDef(raw string) (*SkillDef, error) {
 	var def SkillDef
 	if err := json.Unmarshal([]byte(raw), &def); err != nil {
-		return nil, fmt.Errorf("[%d]技能定义解析失败: %w", ErrCodeSkillDef, err)
+		return nil, codeWrapf(ErrCodeSkillDef, "技能定义解析失败", err)
 	}
 	if def.Kind != "prompt" {
-		return nil, fmt.Errorf("[%d]暂仅支持 prompt 型技能（当前 %s）", ErrCodeSkillDef, def.Kind)
+		return nil, codeErrf(ErrCodeSkillDef, "暂仅支持 prompt 型技能（当前 %s）", def.Kind)
 	}
 	if strings.TrimSpace(def.Template) == "" {
-		return nil, fmt.Errorf("[%d]技能模板不能为空", ErrCodeSkillDef)
+		return nil, codeErr(ErrCodeSkillDef, "技能模板不能为空")
 	}
 	return &def, nil
 }
@@ -68,68 +69,60 @@ func renderSkillTemplate(tpl, input string, params map[string]string) string {
 
 // GetSkills 技能列表（类型过滤）
 func (s *LlmopsServiceStruct) GetSkills(skillType, status string) ([]model.LlmopsSkill, error) {
-	db := global.GVA_DB.Model(&model.LlmopsSkill{})
-	if skillType != "" {
-		if !ValidSkillType(skillType) {
-			return nil, fmt.Errorf("[%d]不支持的技能类型: %s", ErrCodeSkillTypeBad, skillType)
-		}
-		db = db.Where("type = ?", skillType)
+	if skillType != "" && !ValidSkillType(skillType) {
+		return nil, codeErrf(ErrCodeSkillTypeBad, "不支持的技能类型: %s", skillType)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
+	list, err := s.repo.FindSkillList(s.dbh(), skillType, status)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询技能列表失败", err)
 	}
-	var list []model.LlmopsSkill
-	err := db.Order("id").Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // SaveSkill 新建/更新技能（名称唯一/类型白名单/定义即检）
 func (s *LlmopsServiceStruct) SaveSkill(in *model.LlmopsSkill) (*model.LlmopsSkill, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidSkillType(in.Type) {
-		return nil, fmt.Errorf("[%d]名称必填且类型须为 builtin/extended/custom", ErrCodeSkillTypeBad)
+		return nil, codeErr(ErrCodeSkillTypeBad, "名称必填且类型须为 builtin/extended/custom")
 	}
 	if _, err := ParseSkillDef(in.DefJSON); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsSkill{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountSkillByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询技能重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]技能名已存在", ErrCodeSkillNameDup)
+		return nil, codeErr(ErrCodeSkillNameDup, "技能名已存在")
 	}
 	if in.ID > 0 {
 		var sk model.LlmopsSkill
-		if err := global.GVA_DB.First(&sk, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]技能不存在", ErrCodeSkillNotFound)
+		if err := s.repo.FindSkillById(s.dbh(), in.ID, &sk); err != nil {
+			return nil, codeErr(ErrCodeSkillNotFound, "技能不存在")
 		}
-		err := global.GVA_DB.Model(&sk).Updates(map[string]any{
+		if err := s.repo.UpdateSkillColumns(s.dbh(), &sk, map[string]any{
 			"name": in.Name, "type": in.Type, "desc": in.Desc, "def_json": in.DefJSON, "status": in.Status,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "保存技能失败", err)
 		}
 		return &sk, nil
 	}
 	if in.Status == "" {
 		in.Status = "enabled"
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateSkill(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建技能失败", err)
 	}
 	return in, nil
 }
 
 // DeleteSkill 删除技能（软删除）
 func (s *LlmopsServiceStruct) DeleteSkill(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsSkill{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteSkill(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除技能失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]技能不存在", ErrCodeSkillNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodeSkillNotFound, "技能不存在")
 	}
 	return nil
 }
@@ -177,8 +170,9 @@ func (a *skillToolAdapter) Execute(_ context.Context, input string) (string, err
 
 // RegisterSkillAdapters 启用技能批量注册进工具注册表（chat 经能力调度；启动期 best-effort）
 func (s *LlmopsServiceStruct) RegisterSkillAdapters() {
-	var skills []model.LlmopsSkill
-	if err := global.GVA_DB.Where("status = 'enabled'").Find(&skills).Error; err != nil {
+	// 启动期 best-effort 装载：读失败仅记日志，不阻断服务启动
+	skills, err := s.repo.FindSkillEnabledList(s.dbh())
+	if err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("llmops 技能适配器装载失败: %v", err))
 		return
 	}

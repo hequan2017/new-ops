@@ -5,10 +5,8 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -46,14 +44,14 @@ type OptimizeResult struct {
 func (s *LlmopsServiceStruct) resolveOptimizeContent(item *OptimizeItem) (string, error) {
 	if item.TemplateId > 0 {
 		var tpl model.LlmopsPromptTemplate
-		if err := global.GVA_DB.First(&tpl, item.TemplateId).Error; err != nil {
-			return "", fmt.Errorf("[%d]模板不存在", ErrCodePromptNotFound)
+		if err := s.repo.FindPromptTemplateById(s.dbh(), item.TemplateId, &tpl); err != nil {
+			return "", codeErr(ErrCodePromptNotFound, "模板不存在")
 		}
 		return tpl.Content, nil
 	}
 	c := strings.TrimSpace(item.Content)
 	if c == "" {
-		return "", fmt.Errorf("[%d]templateId 与 content 至少提供一个", ErrCodePromptOpt)
+		return "", codeErr(ErrCodePromptOpt, "templateId 与 content 至少提供一个")
 	}
 	return c, nil
 }
@@ -87,10 +85,10 @@ func optimizeWith(fn chatFunc, items []OptimizeItem, resolve func(*OptimizeItem)
 // OptimizePrompts 单条/批量优化入口（ModelId=0 时走 chat 能力调度）
 func (s *LlmopsServiceStruct) OptimizePrompts(items []OptimizeItem, modelId uint) ([]OptimizeResult, error) {
 	if len(items) == 0 {
-		return nil, fmt.Errorf("[%d]优化项不能为空", ErrCodePromptOpt)
+		return nil, codeErr(ErrCodePromptOpt, "优化项不能为空")
 	}
 	if len(items) > promptOptBatchMax {
-		return nil, fmt.Errorf("[%d]批量上限 %d 条", ErrCodePromptOpt, promptOptBatchMax)
+		return nil, codeErrf(ErrCodePromptOpt, "批量上限 %d 条", promptOptBatchMax)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatHTTPClient.Timeout)
 	defer cancel()

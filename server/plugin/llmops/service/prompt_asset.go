@@ -3,11 +3,10 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -28,50 +27,47 @@ func ValidPromptAssetKind(k string) bool {
 
 // GetPromptAssets 资产列表（类型过滤）
 func (s *LlmopsServiceStruct) GetPromptAssets(kind string) ([]model.LlmopsPromptAsset, error) {
-	db := global.GVA_DB.Model(&model.LlmopsPromptAsset{})
-	if kind != "" {
-		if !ValidPromptAssetKind(kind) {
-			return nil, fmt.Errorf("[%d]不支持的资产类型: %s", ErrCodePromptAssetKind, kind)
-		}
-		db = db.Where("kind = ?", kind)
+	if kind != "" && !ValidPromptAssetKind(kind) {
+		return nil, codeErrf(ErrCodePromptAssetKind, "不支持的资产类型: %s", kind)
 	}
-	var list []model.LlmopsPromptAsset
-	err := db.Order("id desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.FindPromptAssetList(s.dbh(), kind)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询资产失败", err)
+	}
+	return list, nil
 }
 
 // SavePromptAsset 新建/更新资产
 func (s *LlmopsServiceStruct) SavePromptAsset(in *model.LlmopsPromptAsset) (*model.LlmopsPromptAsset, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Content) == "" || !ValidPromptAssetKind(in.Kind) {
-		return nil, fmt.Errorf("[%d]名称/内容必填且类型须为 rule/term/cot", ErrCodePromptAssetKind)
+		return nil, codeErr(ErrCodePromptAssetKind, "名称/内容必填且类型须为 rule/term/cot")
 	}
 	if in.ID > 0 {
 		var a model.LlmopsPromptAsset
-		if err := global.GVA_DB.First(&a, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]资产不存在", ErrCodePromptNotFound)
+		if err := s.repo.FindPromptAssetById(s.dbh(), in.ID, &a); err != nil {
+			return nil, codeErr(ErrCodePromptNotFound, "资产不存在")
 		}
-		err := global.GVA_DB.Model(&a).Updates(map[string]any{
+		if err := s.repo.UpdatePromptAssetColumns(s.dbh(), &a, map[string]any{
 			"name": in.Name, "kind": in.Kind, "content": in.Content, "template_id": in.TemplateId,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "保存资产失败", err)
 		}
 		return &a, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreatePromptAsset(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建资产失败", err)
 	}
 	return in, nil
 }
 
 // DeletePromptAsset 删除资产
 func (s *LlmopsServiceStruct) DeletePromptAsset(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsPromptAsset{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeletePromptAsset(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除资产失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]资产不存在", ErrCodePromptNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodePromptNotFound, "资产不存在")
 	}
 	return nil
 }

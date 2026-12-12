@@ -11,6 +11,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -43,10 +44,10 @@ func parseRerankResponse(data []byte) ([]RerankScore, error) {
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, fmt.Errorf("[%d]rerank 响应解析失败: %w", ErrCodeGatewayParse, err)
+		return nil, codeWrapf(ErrCodeGatewayParse, "rerank 响应解析失败", err)
 	}
 	if len(parsed.Results) == 0 {
-		return nil, fmt.Errorf("[%d]rerank 响应解析失败: results 为空", ErrCodeRerank)
+		return nil, codeErr(ErrCodeRerank, "rerank 响应解析失败: results 为空")
 	}
 	out := make([]RerankScore, len(parsed.Results))
 	for i, r := range parsed.Results {
@@ -58,7 +59,7 @@ func parseRerankResponse(data []byte) ([]RerankScore, error) {
 // Rerank 重排调用（rerank 能力入口校验）
 func (s *LlmopsServiceStruct) Rerank(ctx context.Context, modelID uint, query string, documents []string) ([]RerankScore, error) {
 	if query == "" || len(documents) == 0 {
-		return nil, fmt.Errorf("[%d]query 与 documents 不能为空", ErrCodeRerank)
+		return nil, codeErr(ErrCodeRerank, "query 与 documents 不能为空")
 	}
 	m, apiKey, err := s.loadModelFor(modelID, "rerank")
 	if err != nil {
@@ -97,7 +98,8 @@ func (s *LlmopsServiceStruct) recordCallLog(m *model.LlmopsModel, protocol strin
 			log.Error = string([]rune(log.Error)[:500])
 		}
 	}
-	if err := global.GVA_DB.Create(&log).Error; err != nil {
+	// 调用日志为旁路留痕：写失败仅记运行日志，不阻断调用主流程
+	if err := s.repo.CreateModelCallLog(s.dbh(), &log); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("llmops 调用日志写入失败: %v", err))
 	}
 }
@@ -105,7 +107,7 @@ func (s *LlmopsServiceStruct) recordCallLog(m *model.LlmopsModel, protocol strin
 // TestModelProtocol 在线测试（三协议统一入口，成败均留痕）
 func (s *LlmopsServiceStruct) TestModelProtocol(in *TestProtocolIn) (any, error) {
 	if !ValidCapability(in.Protocol) {
-		return nil, fmt.Errorf("[%d]不支持的协议: %s", ErrCodeModelCapBad, in.Protocol)
+		return nil, codeErrf(ErrCodeModelCapBad, "不支持的协议: %s", in.Protocol)
 	}
 	m, err := s.GetModel(in.ModelId)
 	if err != nil {
@@ -148,18 +150,14 @@ func (s *LlmopsServiceStruct) GetModelCallLogs(page, pageSize int, modelId uint,
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.LlmopsModelCallLog{})
-	if modelId > 0 {
-		db = db.Where("model_id = ?", modelId)
-	}
+	var ok *bool
 	if okFilter == "true" || okFilter == "false" {
-		db = db.Where("ok = ?", okFilter == "true")
+		b := okFilter == "true"
+		ok = &b
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.ModelCallLogPage(s.dbh(), modelId, ok, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询调用日志失败", err)
 	}
-	var list []model.LlmopsModelCallLog
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

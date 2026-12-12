@@ -6,7 +6,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -83,10 +82,10 @@ func SanitizeArgs(argsJSON string, sensitiveKeys []string) string {
 func ValidateURLWhitelist(rawURL string, allowed []string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("[%d]URL 无法解析: %s", ErrCodeSandbox, rawURL)
+		return codeErrf(ErrCodeSandbox, "URL 无法解析: %s", rawURL)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("[%d]仅允许 http/https", ErrCodeSandbox)
+		return codeErr(ErrCodeSandbox, "仅允许 http/https")
 	}
 	if len(allowed) == 0 {
 		return nil
@@ -101,7 +100,7 @@ func ValidateURLWhitelist(rawURL string, allowed []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("[%d]目标主机不在白名单: %s", ErrCodeSandbox, host)
+	return codeErrf(ErrCodeSandbox, "目标主机不在白名单: %s", host)
 }
 
 // RunToolSandboxed 沙箱执行：脱敏参数回传 + 超时/截断/白名单护栏
@@ -126,7 +125,7 @@ func RunToolSandboxed(tool AgentTool, argsJSON string, cfg SandboxConfig) (maske
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				done <- outcome{err: fmt.Errorf("[%d]工具执行 panic: %v", ErrCodeSandbox, r)}
+				done <- outcome{err: codeErrf(ErrCodeSandbox, "工具执行 panic: %v", r)}
 			}
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -141,7 +140,7 @@ func RunToolSandboxed(tool AgentTool, argsJSON string, cfg SandboxConfig) (maske
 		}
 		result = o.res
 	case <-time.After(timeout): // 强制超时（工具不响应 ctx 也生效；done 带缓冲不阻塞泄漏协程）
-		return maskedArgs, "", fmt.Errorf("[%d]工具执行超时(>%s)", ErrCodeSandbox, timeout)
+		return maskedArgs, "", codeErrf(ErrCodeSandbox, "工具执行超时(>%s)", timeout)
 	}
 	maxRunes := cfg.MaxResultRunes
 	if maxRunes <= 0 {
