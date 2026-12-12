@@ -23,10 +23,12 @@ import (
 	assetModel "github.com/hequan2017/new-ops/server/plugin/asset/model"
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
 	"github.com/hequan2017/new-ops/server/plugin/pipeline/model"
+	"github.com/hequan2017/new-ops/server/plugin/pipeline/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // PipelineBuildService 构建服务
-type PipelineBuildService struct{}
+type PipelineBuildService struct{ serviceBase }
 
 // pipelineSvcForBuild 定义服务指针（CreateBuild 复用详情预载）
 var pipelineSvcForBuild = new(PipelineService)
@@ -114,14 +116,13 @@ func (s *PipelineBuildService) CreateBuild(pipelineID uint, params map[string]st
 	}
 	snapJSON, jErr := json.Marshal(snap)
 	if jErr != nil {
-		return nil, fmt.Errorf("生成快照失败: %w", jErr)
+		return nil, errx.Wrap(ErrCodePlStructInvalid, "生成快照失败", jErr)
 	}
 
-	var buildNo int
-	if err := global.GVA_DB.Model(&model.PipelineBuild{}).
-		Where("pipeline_id = ?", pipelineID).
-		Select("COALESCE(MAX(build_no),0)+1").Scan(&buildNo).Error; err != nil {
-		return nil, err
+	db := s.dbh()
+	buildNo, err := s.repo.BuildNextNo(db, pipelineID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodePlStore, "获取构建序号失败", err)
 	}
 	paramsJSON, _ := json.Marshal(params)
 	build := &model.PipelineBuild{
@@ -137,17 +138,15 @@ func (s *PipelineBuildService) CreateBuild(pipelineID uint, params map[string]st
 	}
 	// 取号为先读 MAX 后写，并发触发会撞号：模型有 (pipeline_id, build_no) 唯一索引兜底，
 	// 撞号时 Create 报错，重取一次（webhook/手动/cron 并发窗口内概率极低，重试一次足够）
-	if err := global.GVA_DB.Create(build).Error; err != nil {
-		var retryNo int
-		if rErr := global.GVA_DB.Model(&model.PipelineBuild{}).
-			Where("pipeline_id = ?", pipelineID).
-			Select("COALESCE(MAX(build_no),0)+1").Scan(&retryNo).Error; rErr == nil && retryNo > buildNo {
+	if err := s.repo.CreateBuild(db, build); err != nil {
+		retryNo, rErr := s.repo.BuildNextNo(db, pipelineID)
+		if rErr == nil && retryNo > buildNo {
 			build.BuildNo = retryNo
-			if err2 := global.GVA_DB.Create(build).Error; err2 != nil {
-				return nil, err2
+			if err2 := s.repo.CreateBuild(db, build); err2 != nil {
+				return nil, errx.Wrap(ErrCodePlStore, "创建构建记录失败", err2)
 			}
 		} else {
-			return nil, err
+			return nil, errx.Wrap(ErrCodePlStore, "创建构建记录失败", err)
 		}
 	}
 	go s.run(build.ID)
@@ -161,7 +160,8 @@ func (s *PipelineBuildService) run(buildID uint) {
 	setStageStates := func(states []string) {
 		stageStates = states
 		if b, err := json.Marshal(states); err == nil {
-			global.GVA_DB.Model(&model.PipelineBuild{}).Where("id = ?", buildID).Update("stage_progress", string(b))
+			// 执行 goroutine 内的进度写回：失败保持忽略，不中断构建（原样保持）
+			_ = s.repo.UpdateBuildColumns(s.dbh(), buildID, map[string]any{"stage_progress": string(b)})
 		}
 	}
 	// 后台执行 goroutine 无 cron 级 panic 恢复兜底：不 recover 会打死整个 server 进程，
@@ -191,8 +191,9 @@ func (s *PipelineBuildService) run(buildID uint) {
 		cancel()
 	}()
 
-	var build model.PipelineBuild
-	if err := global.GVA_DB.First(&build, buildID).Error; err != nil {
+	// 后台 goroutine 首读构建记录：失败原样静默返回（既有行为，不细分错误、不改变控制流）
+	build, err := s.repo.FindBuild(s.dbh(), buildID)
+	if err != nil {
 		return
 	}
 	if build.Status == model.BuildCanceled { // 极快外部取消
@@ -544,11 +545,11 @@ func (s *PipelineBuildService) ApproveBuild(buildID uint, operator string) error
 		return newPlErr(ErrCodePlNotFound, "构建不存在或已结束")
 	}
 	rt := v.(*buildRuntime)
-	var build model.PipelineBuild
-	if err := global.GVA_DB.Select("status").First(&build, buildID).Error; err != nil {
+	status, err := s.repo.FindBuildStatus(s.dbh(), buildID)
+	if err != nil {
 		return newPlErr(ErrCodePlNotFound, "构建不存在或已结束")
 	}
-	if build.Status != model.BuildAwaiting {
+	if status != model.BuildAwaiting {
 		return newPlErr(ErrCodePlStructInvalid, "构建不在等待审批状态")
 	}
 	select {
@@ -562,8 +563,8 @@ func (s *PipelineBuildService) ApproveBuild(buildID uint, operator string) error
 
 // CancelBuild 取消构建（等待审批/执行中均可）
 func (s *PipelineBuildService) CancelBuild(buildID uint, operator string) error {
-	var build model.PipelineBuild
-	if err := global.GVA_DB.First(&build, buildID).Error; err != nil {
+	build, err := s.repo.FindBuild(s.dbh(), buildID)
+	if err != nil {
 		return newPlErr(ErrCodePlNotFound, "构建不存在")
 	}
 	switch build.Status {
@@ -585,7 +586,8 @@ func (s *PipelineBuildService) updateStatus(buildID uint, status string, extra m
 	for k, v := range extra {
 		updates[k] = v
 	}
-	global.GVA_DB.Model(&model.PipelineBuild{}).Where("id = ?", buildID).Updates(updates)
+	// 执行 goroutine 内的状态写回：失败保持忽略，不中断构建（原样保持）
+	_ = s.repo.UpdateBuildColumns(s.dbh(), buildID, updates)
 }
 
 // finish 收档（成功/失败/取消统一结束时间；先落"构建结束"日志再写终态，
@@ -601,9 +603,9 @@ func (s *PipelineBuildService) appendLog(buildID uint, stageName, stepName, leve
 	if len(content) > 16*1024 {
 		content = truncateLogRunes(content, 16*1024)
 	}
-	if err := global.GVA_DB.Create(&model.BuildLog{
+	if err := s.repo.CreateBuildLog(s.dbh(), &model.BuildLog{
 		BuildID: buildID, StageName: stageName, StepName: stepName, Level: level, Content: content,
-	}).Error; err != nil {
+	}); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("构建 %d 日志落库失败: %v", buildID, err))
 	}
 }
@@ -631,30 +633,21 @@ func readBodySnippet(r io.Reader, max int) string {
 
 // GetBuildList 构建分页列表（pipelineID/status 过滤；普通用户仅本人）
 func (s *PipelineBuildService) GetBuildList(page, pageSize int, pipelineID *uint, status, username string, userID uint, isSuperAdmin bool) (list []*model.PipelineBuild, total int64, err error) {
-	db := global.GVA_DB.Model(&model.PipelineBuild{})
-	if pipelineID != nil && *pipelineID > 0 {
-		db = db.Where("pipeline_id = ?", *pipelineID)
-	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	if !isSuperAdmin {
-		db = db.Where("user_id = ?", userID)
-	}
-	if username != "" {
-		db = db.Where("operator LIKE ?", "%"+username+"%")
-	}
-	if err = db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
+	// 分页归一：page<=0 视为第 1 页；pageSize 缺省 10、上限 100
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 10
 	}
-	err = db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	list, total, err = s.repo.BuildPage(s.dbh(), repo.BuildFilter{
+		PipelineID: pipelineID, Status: status, Username: username,
+		UserID: userID, IsSuperAdmin: isSuperAdmin, Page: page, PageSize: pageSize,
+	})
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodePlStore, "查询构建列表失败", err)
+	}
+	return list, total, nil
 }
 
 // CheckBuildOwner 构建属主校验（日志读取等按 ID 直查的入口用）：
@@ -664,8 +657,10 @@ func (s *PipelineBuildService) CheckBuildOwner(buildID uint, userID uint, isSupe
 	if isSuperAdmin {
 		return nil
 	}
-	var count int64
-	global.GVA_DB.Model(&model.PipelineBuild{}).Where("id = ? AND user_id = ?", buildID, userID).Count(&count)
+	count, err := s.repo.BuildOwnerCount(s.dbh(), buildID, userID)
+	if err != nil {
+		return errx.Wrap(ErrCodePlStore, "查询构建属主失败", err)
+	}
 	if count == 0 {
 		return newPlErr(ErrCodePlNotFound, "构建不存在或无权访问")
 	}
@@ -674,40 +669,42 @@ func (s *PipelineBuildService) CheckBuildOwner(buildID uint, userID uint, isSupe
 
 // GetBuildLogs 构建日志（升序分页）
 func (s *PipelineBuildService) GetBuildLogs(buildID uint, page, pageSize int) (list []*model.BuildLog, total int64, err error) {
-	db := global.GVA_DB.Model(&model.BuildLog{}).Where("build_id = ?", buildID)
-	if err = db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
+	// 分页归一：page<=0 视为第 1 页；pageSize 缺省 100、上限 200
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 200 {
 		pageSize = 100
 	}
-	err = db.Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	list, total, err = s.repo.BuildLogsPage(s.dbh(), buildID, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodePlStore, "查询构建日志失败", err)
+	}
+	return list, total, nil
 }
 
 // GetBuildLogsAfter 增量拉取：构建日志 id > afterID 的记录（SSE 轮询底座）
 func (s *PipelineBuildService) GetBuildLogsAfter(buildID uint, afterID uint) (list []*model.BuildLog, err error) {
-	err = global.GVA_DB.Where("build_id = ? AND id > ?", buildID, afterID).
-		Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	list, err = s.repo.BuildLogsAfter(s.dbh(), buildID, afterID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodePlStore, "查询构建日志失败", err)
+	}
+	return list, nil
 }
 
 // GetBuildStatus 构建状态快照（SSE 结束判定用）
 func (s *PipelineBuildService) GetBuildStatus(buildID uint) (string, error) {
-	var build model.PipelineBuild
-	if err := global.GVA_DB.Select("status").First(&build, buildID).Error; err != nil {
-		return "", err
+	status, err := s.repo.FindBuildStatus(s.dbh(), buildID)
+	if err != nil {
+		return "", errx.Wrap(ErrCodePlStore, "查询构建状态失败", err)
 	}
-	return build.Status, nil
+	return status, nil
 }
 
 // RestartBuild 复用历史参数重跑：以原构建的参数对当前定义重新触发（新构建新快照）
 func (s *PipelineBuildService) RestartBuild(buildID uint, operator string, userID uint, triggerIP string) (*model.PipelineBuild, error) {
-	var old model.PipelineBuild
-	if err := global.GVA_DB.First(&old, buildID).Error; err != nil {
+	old, err := s.repo.FindBuild(s.dbh(), buildID)
+	if err != nil {
 		return nil, newPlErr(ErrCodePlNotFound, "构建不存在")
 	}
 	var params map[string]string
@@ -729,9 +726,8 @@ func (s *PipelineBuildService) WebhookTrigger(token string, params map[string]st
 	if token == "" {
 		return nil, newPlErr(ErrCodePlNotFound, "无效的 webhook 令牌")
 	}
-	var pl model.Pipeline
-	if err := global.GVA_DB.Where("webhook_token = ? AND webhook_enabled = ? AND enabled = ?",
-		token, true, true).First(&pl).Error; err != nil {
+	pl, err := s.repo.FindPipelineByWebhookToken(s.dbh(), token)
+	if err != nil {
 		return nil, newPlErr(ErrCodePlNotFound, "无效的 webhook 令牌")
 	}
 	return s.CreateBuild(pl.ID, params, "webhook", 0, ip)

@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	plModel "github.com/hequan2017/new-ops/server/plugin/pipeline/model"
 	"github.com/hequan2017/new-ops/server/plugin/pipeline/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var PipelineApi = new(pipelineApi)
@@ -37,7 +38,7 @@ func (p *pipelineApi) CreatePipeline(c *gin.Context) {
 		return
 	}
 	if err := pipelineSvc.CreatePipeline(&pl); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"ID": pl.ID}, "创建成功", c)
@@ -59,7 +60,7 @@ func (p *pipelineApi) UpdatePipeline(c *gin.Context) {
 		return
 	}
 	if err := pipelineSvc.UpdatePipeline(&pl); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -80,7 +81,7 @@ func (p *pipelineApi) DeletePipeline(c *gin.Context) {
 		return
 	}
 	if err := pipelineSvc.DeletePipeline(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -97,7 +98,7 @@ func (p *pipelineApi) DeletePipeline(c *gin.Context) {
 func (p *pipelineApi) GetPipelineList(c *gin.Context) {
 	list, err := pipelineSvc.GetPipelineList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -119,7 +120,7 @@ func (p *pipelineApi) GetPipelineDetail(c *gin.Context) {
 	}
 	pl, err := pipelineSvc.GetPipelineDetail(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(pl, "获取成功", c)

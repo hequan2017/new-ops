@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/pipeline/model"
+	"github.com/hequan2017/new-ops/server/plugin/pipeline/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
@@ -21,7 +23,7 @@ const (
 )
 
 // PipelineService 流水线服务
-type PipelineService struct{}
+type PipelineService struct{ serviceBase }
 
 // validatePipeline 定义结构校验（纯逻辑，可单测）：名称必填、阶段/步骤结构与类型合法性
 func validatePipeline(p *model.Pipeline) error {
@@ -71,30 +73,28 @@ func validatePipeline(p *model.Pipeline) error {
 	return nil
 }
 
-func newPlErr(code int, msg string) error { return &pipelineError{Code: code, Msg: msg} }
+// pipelineError 带业务错误码的错误：类型别名为内核 errx.AppError，分段码经 errx.Respond 直达响应 code 字段
+// （既有调用点与 errors.As / 类型断言零改动）
+type pipelineError = errx.AppError
 
-type pipelineError struct {
-	Code int
-	Msg  string
-}
-
-func (e *pipelineError) Error() string { return e.Msg }
+func newPlErr(code int, msg string) error { return errx.New(code, msg) }
 
 // CreatePipeline 创建定义（嵌套创建阶段与步骤）
 func (s *PipelineService) CreatePipeline(p *model.Pipeline) error {
 	if err := validatePipeline(p); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.Pipeline{}).Where("name = ?", p.Name).Count(&count)
+	count, err := s.repo.PipelineCountByName(s.dbh(), p.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodePlStore, "查询流水线重名失败", err)
+	}
 	if count > 0 {
 		return newPlErr(ErrCodePlDuplicate, fmt.Sprintf("流水线已存在: %s", p.Name))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		// Omit 防止 GVA 关联自动落库丢失 Sort 归一，阶段/步骤统一走 replaceStages
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
 		p.WebhookToken = webhookTokenFor(p)
-		if err := tx.Omit("Stages").Create(p).Error; err != nil {
-			return err
+		if err := s.repo.CreatePipeline(tx, p); err != nil {
+			return errx.Wrap(ErrCodePlStore, "创建流水线失败", err)
 		}
 		if err := replaceStages(tx, p.ID, p.Stages); err != nil {
 			return err
@@ -147,35 +147,37 @@ func (s *PipelineService) UpdatePipeline(p *model.Pipeline) error {
 	if err := validatePipeline(p); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.Pipeline{}).Where("name = ? AND id <> ?", p.Name, p.ID).Count(&count)
+	count, err := s.repo.PipelineCountByNameExclude(s.dbh(), p.Name, p.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodePlStore, "查询流水线重名失败", err)
+	}
 	if count > 0 {
 		return newPlErr(ErrCodePlDuplicate, fmt.Sprintf("流水线已存在: %s", p.Name))
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var exist model.Pipeline
-		if err := tx.First(&exist, p.ID).Error; err != nil {
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		exist, err := s.repo.FindPipeline(tx, p.ID)
+		if err != nil {
 			return newPlErr(ErrCodePlNotFound, "流水线不存在")
 		}
-		if err := tx.Model(&exist).Omit("Stages").Updates(map[string]any{
+		if err := s.repo.UpdatePipelineColumns(tx, exist, map[string]any{
 			"name": p.Name, "description": p.Description, "enabled": p.Enabled,
 			"webhook_enabled": p.WebhookEnabled, "webhook_token": webhookTokenFor(p),
 			"cron_enabled": p.CronEnabled, "cron_spec": p.CronSpec,
-		}).Error; err != nil {
-			return err
+		}); err != nil {
+			return errx.Wrap(ErrCodePlStore, "更新流水线失败", err)
 		}
 		// 整体替换：先删旧（步骤→阶段），再插新
-		var oldStages []model.PipelineStage
-		if err := tx.Where("pipeline_id = ?", p.ID).Find(&oldStages).Error; err != nil {
-			return err
+		oldStages, err := s.repo.FindStagesByPipeline(tx, p.ID)
+		if err != nil {
+			return errx.Wrap(ErrCodePlStore, "查询旧阶段失败", err)
 		}
 		for _, st := range oldStages {
-			if err := tx.Where("stage_id = ?", st.ID).Delete(&model.PipelineStep{}).Error; err != nil {
-				return err
+			if err := s.repo.DeleteStepsByStage(tx, st.ID); err != nil {
+				return errx.Wrap(ErrCodePlStore, "删除旧步骤失败", err)
 			}
 		}
-		if err := tx.Where("pipeline_id = ?", p.ID).Delete(&model.PipelineStage{}).Error; err != nil {
-			return err
+		if err := s.repo.DeleteStagesByPipeline(tx, p.ID); err != nil {
+			return errx.Wrap(ErrCodePlStore, "删除旧阶段失败", err)
 		}
 		if err := replaceStages(tx, p.ID, p.Stages); err != nil {
 			return err
@@ -188,6 +190,7 @@ func (s *PipelineService) UpdatePipeline(p *model.Pipeline) error {
 
 // replaceStages 写入阶段与步骤（Sort 按下标归一）
 func replaceStages(tx *gorm.DB, pipelineID uint, stages []model.PipelineStage) error {
+	var r repo.Repo // 无状态，零值即用
 	for i := range stages {
 		st := &stages[i]
 		st.PipelineID = pipelineID
@@ -201,15 +204,15 @@ func replaceStages(tx *gorm.DB, pipelineID uint, stages []model.PipelineStage) e
 			steps[j].ID = 0
 		}
 		st.Steps = nil
-		if err := tx.Create(st).Error; err != nil {
-			return err
+		if err := r.CreateStage(tx, st); err != nil {
+			return errx.Wrap(ErrCodePlStore, "写入阶段失败", err)
 		}
 		for j := range steps {
 			steps[j].StageID = st.ID
 		}
 		if len(steps) > 0 {
-			if err := tx.Create(&steps).Error; err != nil {
-				return err
+			if err := r.CreateSteps(tx, &steps); err != nil {
+				return errx.Wrap(ErrCodePlStore, "写入步骤失败", err)
 			}
 		}
 	}
@@ -219,42 +222,40 @@ func replaceStages(tx *gorm.DB, pipelineID uint, stages []model.PipelineStage) e
 // DeletePipeline 删除定义（级联清理阶段与步骤，并摘除定时任务）
 func (s *PipelineService) DeletePipeline(id uint) error {
 	global.GVA_Timer.RemoveTaskByName(pipelineCronName, fmt.Sprintf("%s%d", cronTaskPrefix, id))
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var stages []model.PipelineStage
-		if err := tx.Where("pipeline_id = ?", id).Find(&stages).Error; err != nil {
-			return err
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		stages, err := s.repo.FindStagesByPipeline(tx, id)
+		if err != nil {
+			return errx.Wrap(ErrCodePlStore, "查询阶段失败", err)
 		}
 		for _, st := range stages {
-			if err := tx.Where("stage_id = ?", st.ID).Delete(&model.PipelineStep{}).Error; err != nil {
-				return err
+			if err := s.repo.DeleteStepsByStage(tx, st.ID); err != nil {
+				return errx.Wrap(ErrCodePlStore, "删除步骤失败", err)
 			}
 		}
-		if err := tx.Where("pipeline_id = ?", id).Delete(&model.PipelineStage{}).Error; err != nil {
-			return err
+		if err := s.repo.DeleteStagesByPipeline(tx, id); err != nil {
+			return errx.Wrap(ErrCodePlStore, "删除阶段失败", err)
 		}
-		return tx.Delete(&model.Pipeline{}, id).Error
+		if err := s.repo.DeletePipeline(tx, id); err != nil {
+			return errx.Wrap(ErrCodePlStore, "删除流水线失败", err)
+		}
+		return nil
 	})
 }
 
 // GetPipelineList 列表（keyword 过滤，含嵌套定义）
 func (s *PipelineService) GetPipelineList(keyword string) (list []*model.Pipeline, err error) {
-	db := global.GVA_DB.Model(&model.Pipeline{})
-	if keyword != "" {
-		db = db.Where("name LIKE ? OR description LIKE ?", "%"+keyword+"%", "%"+keyword+"%")
+	list, err = s.repo.PipelineList(s.dbh(), keyword)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodePlStore, "查询流水线列表失败", err)
 	}
-	err = db.Preload("Stages").Preload("Stages.Steps").Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetPipelineDetail 详情（嵌套预载，阶段/步骤按 Sort 排序）
 func (s *PipelineService) GetPipelineDetail(id uint) (*model.Pipeline, error) {
-	var p model.Pipeline
-	if err := global.GVA_DB.Preload("Stages", func(db *gorm.DB) *gorm.DB {
-		return db.Order("sort ASC")
-	}).Preload("Stages.Steps", func(db *gorm.DB) *gorm.DB {
-		return db.Order("sort ASC")
-	}).First(&p, id).Error; err != nil {
+	p, err := s.repo.FindPipelineDetail(s.dbh(), id)
+	if err != nil {
 		return nil, newPlErr(ErrCodePlNotFound, "流水线不存在")
 	}
-	return &p, nil
+	return p, nil
 }

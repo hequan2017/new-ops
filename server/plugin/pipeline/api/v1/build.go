@@ -12,6 +12,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/pipeline/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -40,7 +41,7 @@ func (p *pipelineBuild) StartBuild(c *gin.Context) {
 	}
 	build, err := buildSvc.CreateBuild(req.PipelineID, req.Params, utils.GetUserName(c), utils.GetUserID(c), c.ClientIP())
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(build, "构建已触发", c)
@@ -61,7 +62,7 @@ func (p *pipelineBuild) CancelBuild(c *gin.Context) {
 		return
 	}
 	if err := buildSvc.CancelBuild(uint(id), utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("已取消", c)
@@ -82,7 +83,7 @@ func (p *pipelineBuild) ApproveBuild(c *gin.Context) {
 		return
 	}
 	if err := buildSvc.ApproveBuild(uint(id), utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("已放行", c)
@@ -113,7 +114,7 @@ func (p *pipelineBuild) GetBuildList(c *gin.Context) {
 	list, total, err := buildSvc.GetBuildList(info.Page, info.PageSize, pipelineID,
 		c.Query("status"), c.Query("username"), utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -139,12 +140,12 @@ func (p *pipelineBuild) GetBuildLogs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "100"))
 	// 属主校验：非 888 仅可读自己的构建（与列表 user_id 过滤同口径，防枚举读他人 shell 输出）
 	if err := buildSvc.CheckBuildOwner(uint(id), utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	list, total, err := buildSvc.GetBuildLogs(uint(id), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -166,7 +167,7 @@ func (p *pipelineBuild) RestartBuild(c *gin.Context) {
 	}
 	build, err := buildSvc.RestartBuild(uint(id), utils.GetUserName(c), utils.GetUserID(c), c.ClientIP())
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(build, "已重跑", c)
