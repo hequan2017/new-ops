@@ -37,34 +37,34 @@ type WfDef struct {
 func ParseWfDef(raw string) (*WfDef, error) {
 	var def WfDef
 	if err := json.Unmarshal([]byte(raw), &def); err != nil {
-		return nil, fmt.Errorf("[%d]工作流定义解析失败: %w", ErrCodeWf, err)
+		return nil, codeWrapf(ErrCodeWf, "工作流定义解析失败", err)
 	}
 	if len(def.Nodes) == 0 {
-		return nil, fmt.Errorf("[%d]工作流至少需要一个节点", ErrCodeWf)
+		return nil, codeErr(ErrCodeWf, "工作流至少需要一个节点")
 	}
 	seen := map[string]bool{}
 	for i := range def.Nodes {
 		n := &def.Nodes[i]
 		if n.ID == "" || seen[n.ID] {
-			return nil, fmt.Errorf("[%d]节点 ID 空/重复: %q", ErrCodeWf, n.ID)
+			return nil, codeErrf(ErrCodeWf, "节点 ID 空/重复: %q", n.ID)
 		}
 		seen[n.ID] = true
 		switch n.Type {
 		case "llm":
 			if strings.TrimSpace(n.Prompt) == "" {
-				return nil, fmt.Errorf("[%d]llm 节点 %s 缺 prompt", ErrCodeWf, n.ID)
+				return nil, codeErrf(ErrCodeWf, "llm 节点 %s 缺 prompt", n.ID)
 			}
 		case "tool":
 			if strings.TrimSpace(n.Tool) == "" {
-				return nil, fmt.Errorf("[%d]tool 节点 %s 缺工具名", ErrCodeWf, n.ID)
+				return nil, codeErrf(ErrCodeWf, "tool 节点 %s 缺工具名", n.ID)
 			}
 		case "condition":
 			if strings.TrimSpace(n.Expr) == "" {
-				return nil, fmt.Errorf("[%d]condition 节点 %s 缺表达式", ErrCodeWf, n.ID)
+				return nil, codeErrf(ErrCodeWf, "condition 节点 %s 缺表达式", n.ID)
 			}
 		case "human":
 		default:
-			return nil, fmt.Errorf("[%d]不支持的节点类型: %s", ErrCodeWf, n.Type)
+			return nil, codeErrf(ErrCodeWf, "不支持的节点类型: %s", n.Type)
 		}
 	}
 	return &def, nil
@@ -90,17 +90,17 @@ func evalCondition(expr, input string) (bool, error) {
 	case strings.HasPrefix(expr, "len>"):
 		n, err := strconv.Atoi(strings.TrimPrefix(expr, "len>"))
 		if err != nil {
-			return false, fmt.Errorf("[%d]表达式非法: %s", ErrCodeWf, expr)
+			return false, codeErrf(ErrCodeWf, "表达式非法: %s", expr)
 		}
 		return len([]rune(input)) > n, nil
 	case strings.HasPrefix(expr, "len<"):
 		n, err := strconv.Atoi(strings.TrimPrefix(expr, "len<"))
 		if err != nil {
-			return false, fmt.Errorf("[%d]表达式非法: %s", ErrCodeWf, expr)
+			return false, codeErrf(ErrCodeWf, "表达式非法: %s", expr)
 		}
 		return len([]rune(input)) < n, nil
 	default:
-		return false, fmt.Errorf("[%d]不支持的表达式: %s", ErrCodeWf, expr)
+		return false, codeErrf(ErrCodeWf, "不支持的表达式: %s", expr)
 	}
 }
 
@@ -133,7 +133,7 @@ func RunWf(fn turnChatFunc, tools map[string]AgentTool, def *WfDef, input string
 	for idx < len(def.Nodes) {
 		guard++
 		if guard > 4*len(def.Nodes)+8 { // 跳转环防护
-			return nil, fmt.Errorf("[%d]工作流跳转成环", ErrCodeWf)
+			return nil, codeErr(ErrCodeWf, "工作流跳转成环")
 		}
 		n := &def.Nodes[idx]
 		step := WfStepTrace{NodeId: n.ID, Type: n.Type, In: current}
@@ -151,13 +151,13 @@ func RunWf(fn turnChatFunc, tools map[string]AgentTool, def *WfDef, input string
 		case "tool":
 			t, ok := tools[n.Tool]
 			if !ok {
-				return nil, fmt.Errorf("[%d]节点 %s 引用未注册工具 %s", ErrCodeWf, n.ID, n.Tool)
+				return nil, codeErrf(ErrCodeWf, "节点 %s 引用未注册工具 %s", n.ID, n.Tool)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), embedHTTPClient.Timeout)
 			out, execErr := t.Execute(ctx, renderTemplate(n.Args, current))
 			cancel()
 			if execErr != nil {
-				return nil, fmt.Errorf("[%d]节点 %s 工具执行失败: %w", ErrCodeWf, n.ID, execErr)
+				return nil, codeWrapf(ErrCodeWf, "节点 %s 工具执行失败", execErr, n.ID)
 			}
 			step.Out = out
 			current = out
@@ -176,7 +176,7 @@ func RunWf(fn turnChatFunc, tools map[string]AgentTool, def *WfDef, input string
 			} else {
 				target, ok := byId[next]
 				if !ok {
-					return nil, fmt.Errorf("[%d]节点 %s 跳转目标不存在: %s", ErrCodeWf, n.ID, next)
+					return nil, codeErrf(ErrCodeWf, "节点 %s 跳转目标不存在: %s", n.ID, next)
 				}
 				idx = target
 			}

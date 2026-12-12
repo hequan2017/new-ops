@@ -4,11 +4,10 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // ErrCodeIntervene 敏感词域错误码。原为 2298，与提示词资产码 ErrCodePromptAssetKind 撞号——后者先定义、
@@ -20,14 +19,14 @@ const takeoverNotice = "本会话已由人工接管，自动回复暂停。请�
 
 // TakeOverSession 人工接管
 func (s *LlmopsServiceStruct) TakeOverSession(sessionId uint, operator string) (*model.LlmopsAgentSession, error) {
-	var sess model.LlmopsAgentSession
-	if err := global.GVA_DB.First(&sess, sessionId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]会话不存在", ErrCodeSessionMiss)
+	sess, err := s.repo.FindAgentSession(s.dbh(), sessionId)
+	if err != nil {
+		return nil, codeErr(ErrCodeSessionMiss, "会话不存在")
 	}
-	if err := global.GVA_DB.Model(&sess).Updates(map[string]any{
+	if err := s.repo.UpdateAgentSessionColumns(s.dbh(), &sess, map[string]any{
 		"taken_over": true, "taken_over_by": strings.TrimSpace(operator),
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新会话接管状态失败", err)
 	}
 	sess.TakenOver, sess.TakenOverBy = true, operator
 	return &sess, nil
@@ -35,14 +34,14 @@ func (s *LlmopsServiceStruct) TakeOverSession(sessionId uint, operator string) (
 
 // ReleaseSession 解除接管
 func (s *LlmopsServiceStruct) ReleaseSession(sessionId uint) (*model.LlmopsAgentSession, error) {
-	var sess model.LlmopsAgentSession
-	if err := global.GVA_DB.First(&sess, sessionId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]会话不存在", ErrCodeSessionMiss)
+	sess, err := s.repo.FindAgentSession(s.dbh(), sessionId)
+	if err != nil {
+		return nil, codeErr(ErrCodeSessionMiss, "会话不存在")
 	}
-	if err := global.GVA_DB.Model(&sess).Updates(map[string]any{
+	if err := s.repo.UpdateAgentSessionColumns(s.dbh(), &sess, map[string]any{
 		"taken_over": false, "taken_over_by": "",
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新会话接管状态失败", err)
 	}
 	sess.TakenOver, sess.TakenOverBy = false, ""
 	return &sess, nil
@@ -74,9 +73,9 @@ func matchSensitiveWords(text string, words []model.LlmopsSensitiveWord) (hits [
 
 // CheckTextInput 文本前置校验（chat 入口用）：block 命中 → 拒；replace → 返回净化文本
 func (s *LlmopsServiceStruct) CheckTextInput(text string) (blocked bool, cleaned string, hits []string, err error) {
-	var words []model.LlmopsSensitiveWord
-	if err := global.GVA_DB.Where("enabled = ?", true).Find(&words).Error; err != nil {
-		return false, text, nil, err
+	words, err := s.repo.SensitiveWordEnabledList(s.dbh())
+	if err != nil {
+		return false, text, nil, errx.Wrap(ErrCodeLlmopsStore, "查询敏感词失败", err)
 	}
 	wordHits, replaced := matchSensitiveWords(text, words)
 	if len(wordHits) == 0 {
@@ -88,7 +87,7 @@ func (s *LlmopsServiceStruct) CheckTextInput(text string) (blocked bool, cleaned
 	}
 	for _, h := range wordHits {
 		if h.Action == "block" {
-			return true, text, names, fmt.Errorf("[%d]内容含受限词，已被拦截", ErrCodeIntervene)
+			return true, text, names, codeErr(ErrCodeIntervene, "内容含受限词，已被拦截")
 		}
 	}
 	return false, replaced, names, nil
@@ -96,55 +95,54 @@ func (s *LlmopsServiceStruct) CheckTextInput(text string) (blocked bool, cleaned
 
 // ListSensitiveWords 敏感词列表
 func (s *LlmopsServiceStruct) ListSensitiveWords() ([]model.LlmopsSensitiveWord, error) {
-	var list []model.LlmopsSensitiveWord
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.SensitiveWordList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询敏感词列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveSensitiveWord 新增/更新敏感词
 func (s *LlmopsServiceStruct) SaveSensitiveWord(in *model.LlmopsSensitiveWord) (*model.LlmopsSensitiveWord, error) {
 	if in == nil || strings.TrimSpace(in.Word) == "" {
-		return nil, fmt.Errorf("[%d]敏感词不能为空", ErrCodeIntervene)
+		return nil, codeErr(ErrCodeIntervene, "敏感词不能为空")
 	}
 	if in.Action != "block" && in.Action != "replace" {
 		in.Action = "block"
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsSensitiveWord{}).Where("word = ?", in.Word)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountSensitiveWordByWord(s.dbh(), in.Word, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询敏感词重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]敏感词已存在", ErrCodeIntervene)
+		return nil, codeErr(ErrCodeIntervene, "敏感词已存在")
 	}
 	if in.ID > 0 {
-		var w model.LlmopsSensitiveWord
-		if err := global.GVA_DB.First(&w, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]敏感词不存在", ErrCodeIntervene)
-		}
-		err := global.GVA_DB.Model(&w).Updates(map[string]any{
-			"word": in.Word, "action": in.Action, "replacement": in.Replacement, "enabled": in.Enabled,
-		}).Error
+		w, err := s.repo.FindSensitiveWord(s.dbh(), in.ID)
 		if err != nil {
-			return nil, err
+			return nil, codeErr(ErrCodeIntervene, "敏感词不存在")
+		}
+		if err := s.repo.UpdateSensitiveWordColumns(s.dbh(), &w, map[string]any{
+			"word": in.Word, "action": in.Action, "replacement": in.Replacement, "enabled": in.Enabled,
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新敏感词失败", err)
 		}
 		return &w, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateSensitiveWord(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建敏感词失败", err)
 	}
 	return in, nil
 }
 
 // DeleteSensitiveWord 删除敏感词
 func (s *LlmopsServiceStruct) DeleteSensitiveWord(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsSensitiveWord{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteSensitiveWord(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除敏感词失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]敏感词不存在", ErrCodeIntervene)
+	if rows == 0 {
+		return codeErr(ErrCodeIntervene, "敏感词不存在")
 	}
 	return nil
 }

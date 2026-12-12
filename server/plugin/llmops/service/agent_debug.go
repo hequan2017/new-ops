@@ -6,13 +6,12 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // debugNow 调试对话计时起点（独立小函数便于测试替换）
@@ -31,13 +30,13 @@ func collectAgentTools() map[string]AgentTool {
 
 // AgentDebugChat 调试对话：非 qa 模式走工具回路，trace 留档
 func (s *LlmopsServiceStruct) AgentDebugChat(sessionId uint, userMsg string) (string, *AgentPlan, []ToolTrace, error) {
-	var sess model.LlmopsAgentSession
-	if err := global.GVA_DB.First(&sess, sessionId).Error; err != nil {
-		return "", nil, nil, fmt.Errorf("[%d]会话不存在", ErrCodeSessionMiss)
+	sess, err := s.repo.FindAgentSession(s.dbh(), sessionId)
+	if err != nil {
+		return "", nil, nil, codeErr(ErrCodeSessionMiss, "会话不存在")
 	}
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, sess.AgentId).Error; err != nil {
-		return "", nil, nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), sess.AgentId)
+	if err != nil {
+		return "", nil, nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	history, err := s.GetSessionMessages(sessionId, agentHistoryWindow)
 	if err != nil {
@@ -84,14 +83,14 @@ func (s *LlmopsServiceStruct) AgentDebugChat(sessionId uint, userMsg string) (st
 		b, _ := json.Marshal(traces)
 		traceJSON = string(b)
 	}
-	err = global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&model.LlmopsAgentMessage{SessionId: sessionId, Role: "user", Content: userMsg}).Error; err != nil {
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateAgentMessage(tx, &model.LlmopsAgentMessage{SessionId: sessionId, Role: "user", Content: userMsg}); err != nil {
 			return err
 		}
-		return tx.Create(&model.LlmopsAgentMessage{SessionId: sessionId, Role: "assistant", Content: reply, PlanJSON: planJSON, TraceJSON: traceJSON}).Error
+		return s.repo.CreateAgentMessage(tx, &model.LlmopsAgentMessage{SessionId: sessionId, Role: "assistant", Content: reply, PlanJSON: planJSON, TraceJSON: traceJSON})
 	})
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, errx.Wrap(ErrCodeLlmopsStore, "调试会话消息落库失败", err)
 	}
 	return reply, plan, traces, nil
 }
@@ -104,15 +103,9 @@ func (s *LlmopsServiceStruct) ListAgentSessions(agentId uint, userKey string, pa
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.LlmopsAgentSession{}).Where("agent_id = ?", agentId)
-	if userKey != "" {
-		db = db.Where("user_key = ?", userKey)
+	list, total, err := s.repo.AgentSessionPage(s.dbh(), agentId, userKey, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询会话列表失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.LlmopsAgentSession
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

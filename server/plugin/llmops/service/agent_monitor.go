@@ -7,8 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // LatencyBuckets 时延分布（<500ms / 500-2000 / 2000-10000 / >10000）
@@ -31,10 +31,10 @@ func LatencyBuckets(latencies []int64) [4]int64 {
 
 // AgentMonitorView 监控视图
 type AgentMonitorView struct {
-	Hours     int            `json:"hours"`
-	Stat      AgentCallStat  `json:"stat"`
-	Buckets   [4]int64       `json:"buckets"` // <0.5s/0.5-2s/2-10s/>10s
-	AbnormalCount int64      `json:"abnormalCount"`
+	Hours         int           `json:"hours"`
+	Stat          AgentCallStat `json:"stat"`
+	Buckets       [4]int64      `json:"buckets"` // <0.5s/0.5-2s/2-10s/>10s
+	AbnormalCount int64         `json:"abnormalCount"`
 }
 
 // GetAgentMonitor 监控聚合
@@ -43,18 +43,15 @@ func (s *LlmopsServiceStruct) GetAgentMonitor(agentId uint, hours int) (*AgentMo
 		hours = 24
 	}
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
-	var rows []model.LlmopsAgentCallLog
-	if err := global.GVA_DB.Where("agent_id = ? AND created_at > ?", agentId, since).Find(&rows).Error; err != nil {
-		return nil, err
+	rows, err := s.repo.AgentCallLogList(s.dbh(), agentId, since)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体调用日志失败", err)
 	}
 	latencies := make([]int64, 0, len(rows))
 	for _, r := range rows {
 		latencies = append(latencies, r.LatencyMs)
 	}
-	var abnormal int64
-	global.GVA_DB.Model(&model.LlmopsAgentCallLog{}).
-		Where("agent_id = ? AND created_at > ? AND ok = ?", agentId, since, false).
-		Distinct("session_id").Count(&abnormal)
+	abnormal, _ := s.repo.AbnormalSessionCount(s.dbh(), agentId, since) // 监控统计装饰读：失败按 0 呈现，不中断监控视图
 	return &AgentMonitorView{
 		Hours: hours, Stat: summarizeCalls(rows), Buckets: LatencyBuckets(latencies), AbnormalCount: abnormal,
 	}, nil
@@ -81,18 +78,9 @@ func (s *LlmopsServiceStruct) GetAgentAbnormalSessions(agentId uint, hours int, 
 	}
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
 	// 失败聚合（按会话分组）
-	type aggRow struct {
-		SessionId uint
-		FailCount int64
-		LastErr   string
-	}
-	var aggs []aggRow
-	err := global.GVA_DB.Model(&model.LlmopsAgentCallLog{}).
-		Select("session_id, COUNT(*) as fail_count, MAX(err_msg) as last_err").
-		Where("agent_id = ? AND created_at > ? AND ok = ?", agentId, since, false).
-		Group("session_id").Order("fail_count desc").Find(&aggs).Error
+	aggs, err := s.repo.AgentAbnormalAggList(s.dbh(), agentId, since)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "统计异常会话失败", err)
 	}
 	total := int64(len(aggs))
 	start := (page - 1) * pageSize
@@ -107,10 +95,11 @@ func (s *LlmopsServiceStruct) GetAgentAbnormalSessions(agentId uint, hours int, 
 	for _, a := range aggs[start:end] {
 		var sess model.LlmopsAgentSession
 		title := ""
-		if err := global.GVA_DB.First(&sess, a.SessionId).Error; err == nil {
+		sess, err := s.repo.FindAgentSession(s.dbh(), a.SessionId)
+		if err == nil {
 			title = sess.Title
 		} else if err != gorm.ErrRecordNotFound {
-			return nil, 0, err
+			return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询会话标题失败", err)
 		}
 		out = append(out, AbnormalSession{SessionId: a.SessionId, Title: title, FailCount: a.FailCount, LastErr: a.LastErr})
 	}

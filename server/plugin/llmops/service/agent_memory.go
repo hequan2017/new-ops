@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -35,7 +35,7 @@ func TruncateHistoryWindow(msgs []ChatMessage, maxTurns int) []ChatMessage {
 func (s *LlmopsServiceStruct) SaveMemory(agentId uint, userKey, content, source string) (*model.LlmopsAgentMemory, error) {
 	c := strings.TrimSpace(content)
 	if c == "" {
-		return nil, fmt.Errorf("[%d]记忆内容不能为空", ErrCodeMemoryMiss)
+		return nil, codeErr(ErrCodeMemoryMiss, "记忆内容不能为空")
 	}
 	if r := []rune(c); len(r) > memoryMaxRunes {
 		c = string(r[:memoryMaxRunes])
@@ -44,8 +44,8 @@ func (s *LlmopsServiceStruct) SaveMemory(agentId uint, userKey, content, source 
 		source = "manual"
 	}
 	m := &model.LlmopsAgentMemory{AgentId: agentId, UserKey: strings.TrimSpace(userKey), Content: c, Source: source, Weight: 1}
-	if err := global.GVA_DB.Create(m).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateAgentMemory(s.dbh(), m); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "保存记忆失败", err)
 	}
 	return m, nil
 }
@@ -55,21 +55,21 @@ func (s *LlmopsServiceStruct) ListMemories(agentId uint, userKey string, limit i
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	var list []model.LlmopsAgentMemory
-	err := global.GVA_DB.Where("agent_id = ?", agentId).
-		Where("user_key = ? OR user_key = ''", strings.TrimSpace(userKey)). // 用户专属 + 全局记忆
-		Order("id desc").Limit(limit).Find(&list).Error
-	return list, err
+	list, err := s.repo.AgentMemoryList(s.dbh(), agentId, strings.TrimSpace(userKey), limit)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询记忆列表失败", err)
+	}
+	return list, nil
 }
 
 // DeleteMemory 删除记忆
 func (s *LlmopsServiceStruct) DeleteMemory(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsAgentMemory{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteAgentMemory(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除记忆失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]记忆不存在", ErrCodeMemoryMiss)
+	if rows == 0 {
+		return codeErr(ErrCodeMemoryMiss, "记忆不存在")
 	}
 	return nil
 }

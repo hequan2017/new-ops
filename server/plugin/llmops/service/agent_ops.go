@@ -12,6 +12,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -21,7 +22,7 @@ const ErrCodeAgentRollback = 2278
 func snapshotToUpdates(snapshot string) (map[string]any, error) {
 	var snap map[string]any
 	if err := json.Unmarshal([]byte(snapshot), &snap); err != nil {
-		return nil, fmt.Errorf("[%d]版本快照解析失败: %w", ErrCodeAgentRollback, err)
+		return nil, codeWrapf(ErrCodeAgentRollback, "版本快照解析失败", err)
 	}
 	updates := map[string]any{}
 	for _, key := range []string{"name", "mode", "sysPrompt", "modelId", "knowledgeIds", "maxTurns", "configJSON"} {
@@ -51,23 +52,23 @@ func snapshotColumn(key string) string {
 
 // RollbackAgent 回滚到指定版本（快照回写 + 状态保持 published）
 func (s *LlmopsServiceStruct) RollbackAgent(agentId uint, version int) (*model.LlmopsAgent, error) {
-	var ver model.LlmopsAgentVersion
-	if err := global.GVA_DB.Where("agent_id = ? AND version = ?", agentId, version).First(&ver).Error; err != nil {
-		return nil, fmt.Errorf("[%d]版本不存在", ErrCodeAgentRollback)
+	ver, err := s.repo.FindAgentVersion(s.dbh(), agentId, version)
+	if err != nil {
+		return nil, codeErr(ErrCodeAgentRollback, "版本不存在")
 	}
 	updates, err := snapshotToUpdates(ver.Snapshot)
 	if err != nil {
 		return nil, err
 	}
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, agentId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), agentId)
+	if err != nil {
+		return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
-	if err := global.GVA_DB.Model(&ag).Updates(updates).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateAgentColumns(s.dbh(), &ag, updates); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "回滚智能体快照失败", err)
 	}
-	if err := global.GVA_DB.Model(&ag).Update("status", "published").Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateAgentStatus(s.dbh(), &ag, "published"); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新智能体状态失败", err)
 	}
 	ag.Status = "published"
 	return &ag, nil
@@ -86,7 +87,8 @@ func (s *LlmopsServiceStruct) recordAgentCall(agentId, sessionId uint, started t
 		}
 		log.ErrMsg = e
 	}
-	if err := global.GVA_DB.Create(&log).Error; err != nil {
+	// 调用流水为旁路写：chat/debug 主流程不因流水落库失败中断，仅记错误日志
+	if err := s.repo.CreateAgentCallLog(s.dbh(), &log); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("llmops 智能体调用日志写入失败: %v", err))
 	}
 }
@@ -142,9 +144,9 @@ func (s *LlmopsServiceStruct) GetAgentCallStats(agentId uint, hours int) (*Agent
 		hours = 24
 	}
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
-	var rows []model.LlmopsAgentCallLog
-	if err := global.GVA_DB.Where("agent_id = ? AND created_at > ?", agentId, since).Find(&rows).Error; err != nil {
-		return nil, err
+	rows, err := s.repo.AgentCallLogList(s.dbh(), agentId, since)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体调用日志失败", err)
 	}
 	stat := summarizeCalls(rows)
 	return &stat, nil

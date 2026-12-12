@@ -78,17 +78,17 @@ func buildToolLoopPrompt(tools map[string]AgentTool) string {
 func ParseToolDecision(text string) (*ToolDecision, error) {
 	obj, ok := extractJSONObject(text)
 	if !ok {
-		return nil, fmt.Errorf("[%d]工具决策解析失败", ErrCodeToolLoop)
+		return nil, codeErr(ErrCodeToolLoop, "工具决策解析失败")
 	}
 	var d ToolDecision
 	if err := json.Unmarshal([]byte(obj), &d); err != nil {
-		return nil, fmt.Errorf("[%d]工具决策解析失败: %w", ErrCodeToolLoop, err)
+		return nil, codeWrapf(ErrCodeToolLoop, "工具决策解析失败", err)
 	}
 	if d.Action != "call" && d.Action != "answer" {
-		return nil, fmt.Errorf("[%d]未知决策 action: %s", ErrCodeToolLoop, d.Action)
+		return nil, codeErrf(ErrCodeToolLoop, "未知决策 action: %s", d.Action)
 	}
 	if d.Action == "call" && strings.TrimSpace(d.Tool) == "" {
-		return nil, fmt.Errorf("[%d]call 决策缺工具名", ErrCodeToolLoop)
+		return nil, codeErr(ErrCodeToolLoop, "call 决策缺工具名")
 	}
 	return &d, nil
 }
@@ -108,7 +108,7 @@ func runToolLoop(fn turnChatFunc, tools map[string]AgentTool, question string, m
 	forceFinal := false
 	for turn := 1; ; turn++ {
 		if turn > maxTurns+1 { // +1 为强制终答轮
-			return "", trace, fmt.Errorf("[%d]工具回路异常退出", ErrCodeToolLoop)
+			return "", trace, codeErr(ErrCodeToolLoop, "工具回路异常退出")
 		}
 		out, err := fn("", msgs)
 		if err != nil {

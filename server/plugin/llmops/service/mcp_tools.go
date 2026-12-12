@@ -16,6 +16,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 
 	"github.com/hequan2017/new-ops/server/global"
 )
@@ -44,7 +45,7 @@ func ParseArgsSchema(raw string) (map[string]string, error) {
 	}
 	var schema map[string]string
 	if err := json.Unmarshal([]byte(raw), &schema); err != nil {
-		return nil, fmt.Errorf("[%d]参数模板须为 JSON 对象(字段→说明): %w", ErrCodeMcpBad, err)
+		return nil, codeWrapf(ErrCodeMcpBad, "参数模板须为 JSON 对象(字段→说明)", err)
 	}
 	return schema, nil
 }
@@ -53,7 +54,7 @@ func ParseArgsSchema(raw string) (map[string]string, error) {
 func validateMcpArgs(schema map[string]string, args map[string]any) error {
 	for k := range args {
 		if _, ok := schema[k]; !ok {
-			return fmt.Errorf("[%d]未知参数: %s", ErrCodeMcpArgs, k)
+			return codeErrf(ErrCodeMcpArgs, "未知参数: %s", k)
 		}
 	}
 	return nil
@@ -61,35 +62,35 @@ func validateMcpArgs(schema map[string]string, args map[string]any) error {
 
 // GetMcpTools MCP 工具列表
 func (s *LlmopsServiceStruct) GetMcpTools() ([]model.LlmopsMcpTool, error) {
-	var list []model.LlmopsMcpTool
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.McpToolList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询 MCP 工具列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveMcpTool 新建/更新 MCP 工具（headersJSON 明文入参→逐值加密落库）
 func (s *LlmopsServiceStruct) SaveMcpTool(in *model.LlmopsMcpTool, headersJSON string) (*model.LlmopsMcpTool, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidMcpMethod(in.Method) {
-		return nil, fmt.Errorf("[%d]名称必填且 method 须为 GET/POST", ErrCodeMcpBad)
+		return nil, codeErr(ErrCodeMcpBad, "名称必填且 method 须为 GET/POST")
 	}
 	if err := ValidateModelBaseURL(in.Endpoint); err != nil {
-		return nil, fmt.Errorf("[%d]%w", ErrCodeMcpBad, err)
+		return nil, codeErrf(ErrCodeMcpBad, "%s", err.Error())
 	}
 	if _, err := ParseArgsSchema(in.ArgsSchema); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsMcpTool{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountMcpToolByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询 MCP 工具重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]工具名已存在", ErrCodeMcpBad)
+		return nil, codeErr(ErrCodeMcpBad, "工具名已存在")
 	}
 	if in.ID > 0 {
-		var t model.LlmopsMcpTool
-		if err := global.GVA_DB.First(&t, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]工具不存在", ErrCodeMcpNotFound)
+		t, err := s.repo.FindMcpTool(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeMcpNotFound, "工具不存在")
 		}
 		updates := map[string]any{
 			"name": in.Name, "desc": in.Desc, "endpoint": in.Endpoint,
@@ -102,8 +103,8 @@ func (s *LlmopsServiceStruct) SaveMcpTool(in *model.LlmopsMcpTool, headersJSON s
 			}
 			updates["headers_json"] = enc
 		}
-		if err := global.GVA_DB.Model(&t).Updates(updates).Error; err != nil {
-			return nil, err
+		if err := s.repo.UpdateMcpToolColumns(s.dbh(), &t, updates); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新 MCP 工具失败", err)
 		}
 		return &t, nil
 	}
@@ -117,8 +118,8 @@ func (s *LlmopsServiceStruct) SaveMcpTool(in *model.LlmopsMcpTool, headersJSON s
 	if in.Status == "" {
 		in.Status = "enabled"
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateMcpTool(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建 MCP 工具失败", err)
 	}
 	return in, nil
 }
@@ -127,7 +128,7 @@ func (s *LlmopsServiceStruct) SaveMcpTool(in *model.LlmopsMcpTool, headersJSON s
 func encryptHeaderValues(headersJSON string) (string, error) {
 	var headers map[string]string
 	if err := json.Unmarshal([]byte(headersJSON), &headers); err != nil {
-		return "", fmt.Errorf("[%d]headers 须为 JSON 对象(键→值)", ErrCodeMcpBad)
+		return "", codeErr(ErrCodeMcpBad, "headers 须为 JSON 对象(键→值)")
 	}
 	enc := make(map[string]string, len(headers))
 	for k, v := range headers {
@@ -161,12 +162,12 @@ func decryptHeaderValues(headersJSON string) map[string]string {
 
 // DeleteMcpTool 删除 MCP 工具
 func (s *LlmopsServiceStruct) DeleteMcpTool(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsMcpTool{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteMcpTool(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除 MCP 工具失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]工具不存在", ErrCodeMcpNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodeMcpNotFound, "工具不存在")
 	}
 	return nil
 }
@@ -188,7 +189,7 @@ func (a *mcpToolAdapter) Execute(_ context.Context, argsJSON string) (string, er
 	args := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return "", fmt.Errorf("[%d]参数须为 JSON 对象: %w", ErrCodeMcpArgs, err)
+			return "", codeWrapf(ErrCodeMcpArgs, "参数须为 JSON 对象", err)
 		}
 	}
 	if err := validateMcpArgs(schema, args); err != nil {
@@ -207,7 +208,7 @@ func (a *mcpToolAdapter) Execute(_ context.Context, argsJSON string) (string, er
 		req, err = http.NewRequest(http.MethodPost, a.tool.Endpoint, strings.NewReader(string(body)))
 	}
 	if err != nil {
-		return "", fmt.Errorf("[%d]请求构造失败: %w", ErrCodeMcpBad, err)
+		return "", codeWrapf(ErrCodeMcpBad, "请求构造失败", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range decryptHeaderValues(a.tool.HeadersJSON) {
@@ -215,12 +216,12 @@ func (a *mcpToolAdapter) Execute(_ context.Context, argsJSON string) (string, er
 	}
 	resp, err := mcpHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("[%d]调用失败: %w", ErrCodeMcpBad, err)
+		return "", codeWrapf(ErrCodeMcpBad, "调用失败", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, mcpMaxRespBytes))
 	if err != nil {
-		return "", fmt.Errorf("[%d]响应读取失败: %w", ErrCodeMcpBad, err)
+		return "", codeWrapf(ErrCodeMcpBad, "响应读取失败", err)
 	}
 	out := fmt.Sprintf("HTTP %d\n%s", resp.StatusCode, truncateSample(string(data)))
 	if len([]rune(out)) > mcpResultMaxRunes {
@@ -231,8 +232,9 @@ func (a *mcpToolAdapter) Execute(_ context.Context, argsJSON string) (string, er
 
 // RegisterMcpToolAdapters 启用 MCP 工具注册进工具注册表（启动期 best-effort）
 func (s *LlmopsServiceStruct) RegisterMcpToolAdapters() {
-	var tools []model.LlmopsMcpTool
-	if err := global.GVA_DB.Where("status = 'enabled'").Find(&tools).Error; err != nil {
+	tools, err := s.repo.McpToolEnabledList(s.dbh())
+	if err != nil {
+		// 启动期尽力而为装载：读库失败仅记日志返回，不阻断启动
 		global.GVA_LOG.Error(fmt.Sprintf("llmops MCP 适配器装载失败: %v", err))
 		return
 	}

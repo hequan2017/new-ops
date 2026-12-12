@@ -3,11 +3,10 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -71,44 +70,43 @@ type AgentIn struct {
 
 // GetAgents 智能体列表
 func (s *LlmopsServiceStruct) GetAgents() ([]model.LlmopsAgent, error) {
-	var list []model.LlmopsAgent
-	err := global.GVA_DB.Order("id desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.AgentList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveAgent 新建/更新智能体（名称唯一/模式白名单/配置 JSON 对象即检）
 func (s *LlmopsServiceStruct) SaveAgent(in *AgentIn) (*model.LlmopsAgent, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidAgentMode(in.Mode) {
-		return nil, fmt.Errorf("[%d]名称必填且模式须为 qa/interactive/workflow/multi/agentic", ErrCodeAgentModeBad)
+		return nil, codeErr(ErrCodeAgentModeBad, "名称必填且模式须为 qa/interactive/workflow/multi/agentic")
 	}
 	if strings.TrimSpace(in.ConfigJSON) != "" {
 		var m map[string]any
 		if err := json.Unmarshal([]byte(in.ConfigJSON), &m); err != nil {
-			return nil, fmt.Errorf("[%d]配置须为 JSON 对象: %w", ErrCodeAgentConfig, err)
+			return nil, codeWrapf(ErrCodeAgentConfig, "配置须为 JSON 对象", err)
 		}
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsAgent{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountAgentByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]智能体名已存在", ErrCodeAgentNameDup)
+		return nil, codeErr(ErrCodeAgentNameDup, "智能体名已存在")
 	}
 	maxTurns := clampMaxTurns(in.MaxTurns)
 	if in.ID > 0 {
-		var ag model.LlmopsAgent
-		if err := global.GVA_DB.First(&ag, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+		ag, err := s.repo.FindAgent(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 		}
-		err := global.GVA_DB.Model(&ag).Updates(map[string]any{
+		if err := s.repo.UpdateAgentColumns(s.dbh(), &ag, map[string]any{
 			"name": in.Name, "mode": in.Mode, "desc": in.Desc, "sys_prompt": in.SysPrompt,
 			"model_id": in.ModelId, "knowledge_ids": in.KnowledgeIds,
 			"max_turns": maxTurns, "config_json": in.ConfigJSON,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新智能体失败", err)
 		}
 		return &ag, nil
 	}
@@ -117,8 +115,8 @@ func (s *LlmopsServiceStruct) SaveAgent(in *AgentIn) (*model.LlmopsAgent, error)
 		ModelId: in.ModelId, KnowledgeIds: in.KnowledgeIds,
 		MaxTurns: maxTurns, ConfigJSON: in.ConfigJSON, Status: "draft",
 	}
-	if err := global.GVA_DB.Create(ag).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateAgent(s.dbh(), ag); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建智能体失败", err)
 	}
 	return ag, nil
 }
@@ -126,14 +124,14 @@ func (s *LlmopsServiceStruct) SaveAgent(in *AgentIn) (*model.LlmopsAgent, error)
 // SetAgentStage 生命周期阶段流转（白名单校验）
 func (s *LlmopsServiceStruct) SetAgentStage(id uint, stage string) (*model.LlmopsAgent, error) {
 	if !ValidAgentStage(stage) {
-		return nil, fmt.Errorf("[%d]不支持的生命周期阶段: %s", ErrCodeAgentStage, stage)
+		return nil, codeErrf(ErrCodeAgentStage, "不支持的生命周期阶段: %s", stage)
 	}
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), id)
+	if err != nil {
+		return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
-	if err := global.GVA_DB.Model(&ag).Update("status", stage).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateAgentStatus(s.dbh(), &ag, stage); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新智能体阶段失败", err)
 	}
 	ag.Status = stage
 	return &ag, nil
@@ -141,45 +139,48 @@ func (s *LlmopsServiceStruct) SetAgentStage(id uint, stage string) (*model.Llmop
 
 // PublishAgent 发布：配置快照落版本表（版本号自增）+ 状态置 published
 func (s *LlmopsServiceStruct) PublishAgent(id uint, remark string) (*model.LlmopsAgentVersion, error) {
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), id)
+	if err != nil {
+		return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	snapshot, _ := json.Marshal(map[string]any{
 		"name": ag.Name, "mode": ag.Mode, "sysPrompt": ag.SysPrompt,
 		"modelId": ag.ModelId, "knowledgeIds": ag.KnowledgeIds,
 		"maxTurns": ag.MaxTurns, "configJSON": ag.ConfigJSON,
 	})
-	var maxVer int
-	global.GVA_DB.Model(&model.LlmopsAgentVersion{}).Where("agent_id = ?", id).
-		Select("COALESCE(MAX(version),0)").Scan(&maxVer)
+	maxVer, err := s.repo.MaxAgentVersion(s.dbh(), id)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体最新版本号失败", err)
+	}
 	ver := &model.LlmopsAgentVersion{
 		AgentId: id, Version: maxVer + 1, Snapshot: string(snapshot), Remark: remark,
 	}
-	if err := global.GVA_DB.Create(ver).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateAgentVersion(s.dbh(), ver); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建智能体版本失败", err)
 	}
-	if err := global.GVA_DB.Model(&ag).Update("status", "published").Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateAgentStatus(s.dbh(), &ag, "published"); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新智能体状态失败", err)
 	}
 	return ver, nil
 }
 
 // GetAgentVersions 版本列表（倒序）
 func (s *LlmopsServiceStruct) GetAgentVersions(agentId uint) ([]model.LlmopsAgentVersion, error) {
-	var list []model.LlmopsAgentVersion
-	err := global.GVA_DB.Where("agent_id = ?", agentId).Order("version desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.AgentVersionList(s.dbh(), agentId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询智能体版本列表失败", err)
+	}
+	return list, nil
 }
 
 // DeleteAgent 删除智能体（软删除）
 func (s *LlmopsServiceStruct) DeleteAgent(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsAgent{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteAgent(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除智能体失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	return nil
 }

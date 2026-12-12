@@ -11,8 +11,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -41,17 +41,17 @@ func ParseEvalMetric(raw string) (*EvalMetric, error) {
 	m := &EvalMetric{Type: "contains", Threshold: 1}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), m); err != nil {
-			return nil, fmt.Errorf("[%d]指标定义解析失败: %w", ErrCodeEvalMetric, err)
+			return nil, codeWrapf(ErrCodeEvalMetric, "指标定义解析失败", err)
 		}
 	}
 	switch m.Type {
 	case "exact", "contains":
 	case "keyword":
 		if len(m.Keywords) == 0 {
-			return nil, fmt.Errorf("[%d]keyword 指标必须提供词表", ErrCodeEvalMetric)
+			return nil, codeErr(ErrCodeEvalMetric, "keyword 指标必须提供词表")
 		}
 	default:
-		return nil, fmt.Errorf("[%d]不支持的指标类型: %s", ErrCodeEvalMetric, m.Type)
+		return nil, codeErrf(ErrCodeEvalMetric, "不支持的指标类型: %s", m.Type)
 	}
 	if m.Threshold <= 0 || m.Threshold > 1 {
 		m.Threshold = 0.6
@@ -62,21 +62,21 @@ func ParseEvalMetric(raw string) (*EvalMetric, error) {
 // ParseEvalSamples 样本解析（非空校验+上限）
 func ParseEvalSamples(raw string) ([]EvalSample, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("[%d]评测样本不能为空", ErrCodeEvalSample)
+		return nil, codeErr(ErrCodeEvalSample, "评测样本不能为空")
 	}
 	var samples []EvalSample
 	if err := json.Unmarshal([]byte(raw), &samples); err != nil {
-		return nil, fmt.Errorf("[%d]样本解析失败: %w", ErrCodeEvalSample, err)
+		return nil, codeWrapf(ErrCodeEvalSample, "样本解析失败", err)
 	}
 	if len(samples) == 0 {
-		return nil, fmt.Errorf("[%d]评测样本不能为空", ErrCodeEvalSample)
+		return nil, codeErr(ErrCodeEvalSample, "评测样本不能为空")
 	}
 	if len(samples) > evalMaxSamples {
-		return nil, fmt.Errorf("[%d]样本数超上限 %d", ErrCodeEvalSample, evalMaxSamples)
+		return nil, codeErrf(ErrCodeEvalSample, "样本数超上限 %d", evalMaxSamples)
 	}
 	for i, s := range samples {
 		if strings.TrimSpace(s.Question) == "" {
-			return nil, fmt.Errorf("[%d]第 %d 条样本问题为空", ErrCodeEvalSample, i+1)
+			return nil, codeErrf(ErrCodeEvalSample, "第 %d 条样本问题为空", i+1)
 		}
 	}
 	return samples, nil
@@ -137,12 +137,12 @@ func evalSamples(fn chatFunc, samples []EvalSample, m *EvalMetric) ([]model.Llmo
 
 // RunEval 执行评估（同步小批量；状态机 pending/failed→running→done/failed）
 func (s *LlmopsServiceStruct) RunEval(runId uint) (*model.LlmopsEvalRun, error) {
-	var run model.LlmopsEvalRun
-	if err := global.GVA_DB.First(&run, runId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]评估任务不存在", ErrCodeEvalNotFound)
+	run, err := s.repo.FindEvalRun(s.dbh(), runId)
+	if err != nil {
+		return nil, codeErr(ErrCodeEvalNotFound, "评估任务不存在")
 	}
 	if run.Status == "running" {
-		return nil, fmt.Errorf("[%d]评估进行中", ErrCodeEvalMetric)
+		return nil, codeErr(ErrCodeEvalMetric, "评估进行中")
 	}
 	metric, err := ParseEvalMetric(run.MetricJSON)
 	if err != nil {
@@ -152,7 +152,10 @@ func (s *LlmopsServiceStruct) RunEval(runId uint) (*model.LlmopsEvalRun, error) 
 	if err != nil {
 		return nil, err
 	}
-	global.GVA_DB.Model(&run).Updates(map[string]any{"status": "running", "err_msg": ""})
+	// 状态机流转 running：重入闸门依赖该状态，落库失败必须显式返回
+	if err := s.repo.UpdateEvalRunColumns(s.dbh(), &run, map[string]any{"status": "running", "err_msg": ""}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新评估任务状态失败", err)
+	}
 
 	chat := func(q string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), chatHTTPClient.Timeout)
@@ -162,25 +165,26 @@ func (s *LlmopsServiceStruct) RunEval(runId uint) (*model.LlmopsEvalRun, error) 
 	}
 	results, pass, evalErr := evalSamples(chat, samples, metric)
 	if evalErr != nil {
-		global.GVA_DB.Model(&run).Updates(map[string]any{"status": "failed", "err_msg": truncateSample(evalErr.Error())})
+		// 失败状态回写为旁路尽力而为：已在返回原评估错误，状态落库失败不再覆盖该错误
+		_ = s.repo.UpdateEvalRunColumns(s.dbh(), &run, map[string]any{"status": "failed", "err_msg": truncateSample(evalErr.Error())})
 		return nil, evalErr
 	}
-	err = global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("run_id = ?", runId).Delete(&model.LlmopsEvalResult{}).Error; err != nil {
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteEvalResultsByRunId(tx, runId); err != nil {
 			return err
 		}
 		for i := range results {
 			results[i].RunId = runId
 		}
-		if err := tx.CreateInBatches(results, 100).Error; err != nil {
+		if err := s.repo.CreateEvalResults(tx, results); err != nil {
 			return err
 		}
-		return tx.Model(&run).Updates(map[string]any{
+		return s.repo.UpdateEvalRunColumns(tx, &run, map[string]any{
 			"status": "done", "sample_count": len(samples), "pass_count": pass, "err_msg": "",
-		}).Error
+		})
 	})
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "评估结果落库失败", err)
 	}
 	run.Status, run.SampleCount, run.PassCount = "done", len(samples), pass
 	return &run, nil
@@ -194,20 +198,17 @@ func (s *LlmopsServiceStruct) GetEvalRuns(page, pageSize int) ([]model.LlmopsEva
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 10
 	}
-	db := global.GVA_DB.Model(&model.LlmopsEvalRun{})
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.EvalRunPage(s.dbh(), page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询评估任务列表失败", err)
 	}
-	var list []model.LlmopsEvalRun
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // SaveEvalRun 新建/更新评估任务（名称唯一；指标/样本即检）
 func (s *LlmopsServiceStruct) SaveEvalRun(in *model.LlmopsEvalRun) (*model.LlmopsEvalRun, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || in.ModelId == 0 {
-		return nil, fmt.Errorf("[%d]名称与被测模型必填", ErrCodeEvalNotFound)
+		return nil, codeErr(ErrCodeEvalNotFound, "名称与被测模型必填")
 	}
 	if _, err := ParseEvalMetric(in.MetricJSON); err != nil {
 		return nil, err
@@ -215,39 +216,38 @@ func (s *LlmopsServiceStruct) SaveEvalRun(in *model.LlmopsEvalRun) (*model.Llmop
 	if _, err := ParseEvalSamples(in.SamplesJSON); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsEvalRun{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountEvalRunByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询评估任务重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]评估名已存在", ErrCodeEvalNotFound)
+		return nil, codeErr(ErrCodeEvalNotFound, "评估名已存在")
 	}
 	if in.ID > 0 {
-		var run model.LlmopsEvalRun
-		if err := global.GVA_DB.First(&run, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]评估任务不存在", ErrCodeEvalNotFound)
+		run, err := s.repo.FindEvalRun(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeEvalNotFound, "评估任务不存在")
 		}
-		err := global.GVA_DB.Model(&run).Updates(map[string]any{
+		if err := s.repo.UpdateEvalRunColumns(s.dbh(), &run, map[string]any{
 			"name": in.Name, "model_id": in.ModelId, "dataset_id": in.DatasetId,
 			"samples_json": in.SamplesJSON, "metric_json": in.MetricJSON, "status": "pending",
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新评估任务失败", err)
 		}
 		return &run, nil
 	}
 	in.Status = "pending"
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEvalRun(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建评估任务失败", err)
 	}
 	return in, nil
 }
 
 // GetEvalResults 评估明细
 func (s *LlmopsServiceStruct) GetEvalResults(runId uint) ([]model.LlmopsEvalResult, error) {
-	var list []model.LlmopsEvalResult
-	err := global.GVA_DB.Where("run_id = ?", runId).Order("idx").Find(&list).Error
-	return list, err
+	list, err := s.repo.EvalResultList(s.dbh(), runId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询评估明细失败", err)
+	}
+	return list, nil
 }

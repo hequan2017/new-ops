@@ -9,16 +9,13 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
 // 错误码（llmops 段续用）
 const (
-	ErrCodeMultiDef  = 2274
-	ErrCodeMultiSub  = 2275
-	multiMaxSubs     = 10
+	ErrCodeMultiDef = 2274
+	ErrCodeMultiSub = 2275
+	multiMaxSubs    = 10
 )
 
 // SubAgentRef 子智能体引用步骤
@@ -38,17 +35,17 @@ type MultiDef struct {
 func ParseMultiDef(raw string) (*MultiDef, error) {
 	var def MultiDef
 	if err := json.Unmarshal([]byte(raw), &def); err != nil {
-		return nil, fmt.Errorf("[%d]多智能体定义解析失败: %w", ErrCodeMultiDef, err)
+		return nil, codeWrapf(ErrCodeMultiDef, "多智能体定义解析失败", err)
 	}
 	if def.Pattern != "sequential" && def.Pattern != "converge" {
-		return nil, fmt.Errorf("[%d]pattern 须为 sequential/converge", ErrCodeMultiDef)
+		return nil, codeErr(ErrCodeMultiDef, "pattern 须为 sequential/converge")
 	}
 	if len(def.Subs) == 0 || len(def.Subs) > multiMaxSubs {
-		return nil, fmt.Errorf("[%d]子智能体数量须为 1-%d", ErrCodeMultiDef, multiMaxSubs)
+		return nil, codeErrf(ErrCodeMultiDef, "子智能体数量须为 1-%d", multiMaxSubs)
 	}
 	for i := range def.Subs {
 		if def.Subs[i].AgentId == 0 {
-			return nil, fmt.Errorf("[%d]第 %d 个子智能体 ID 为空", ErrCodeMultiDef, i+1)
+			return nil, codeErrf(ErrCodeMultiDef, "第 %d 个子智能体 ID 为空", i+1)
 		}
 	}
 	return &def, nil
@@ -65,9 +62,9 @@ type SubTrace struct {
 
 // MultiRunResult 多智能体运行结果
 type MultiRunResult struct {
-	Pattern   string     `json:"pattern"`
-	Output    string     `json:"output"`
-	Subs      []SubTrace `json:"subs"`
+	Pattern string     `json:"pattern"`
+	Output  string     `json:"output"`
+	Subs    []SubTrace `json:"subs"`
 }
 
 // subRunner 子智能体执行注入点
@@ -85,7 +82,7 @@ func runMultiAgent(def *MultiDef, run subRunner, aggregateFn turnChatFunc, input
 			if err != nil {
 				st.Err = err.Error()
 				res.Subs = append(res.Subs, st)
-				return nil, fmt.Errorf("[%d]子智能体 %s 失败: %w", ErrCodeMultiSub, sub.Role, err)
+				return nil, codeWrapf(ErrCodeMultiSub, "子智能体 %s 失败", err, sub.Role)
 			}
 			st.Out = out
 			res.Subs = append(res.Subs, st)
@@ -127,7 +124,7 @@ func runMultiAgent(def *MultiDef, run subRunner, aggregateFn turnChatFunc, input
 		}
 		res.Subs = traces
 		if len(parts) == 0 {
-			return nil, fmt.Errorf("[%d]全部子智能体执行失败", ErrCodeMultiSub)
+			return nil, codeErr(ErrCodeMultiSub, "全部子智能体执行失败")
 		}
 		// 汇聚：主模型综合（无 aggregateFn 时简单拼接）
 		if aggregateFn == nil {
@@ -146,12 +143,12 @@ func runMultiAgent(def *MultiDef, run subRunner, aggregateFn turnChatFunc, input
 
 // AgentMultiRun 多智能体运行（服务入口：自引用防护 + 子智能体装载）
 func (s *LlmopsServiceStruct) AgentMultiRun(agentId uint, input string) (*MultiRunResult, error) {
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, agentId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), agentId)
+	if err != nil {
+		return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	if ag.Mode != "multi" {
-		return nil, fmt.Errorf("[%d]仅 multi 模式支持多智能体运行（当前 %s）", ErrCodeMultiDef, ag.Mode)
+		return nil, codeErrf(ErrCodeMultiDef, "仅 multi 模式支持多智能体运行（当前 %s）", ag.Mode)
 	}
 	def, err := ParseMultiDef(ag.ConfigJSON)
 	if err != nil {
@@ -159,15 +156,15 @@ func (s *LlmopsServiceStruct) AgentMultiRun(agentId uint, input string) (*MultiR
 	}
 	for _, sub := range def.Subs {
 		if sub.AgentId == agentId {
-			return nil, fmt.Errorf("[%d]子智能体不可引用自身", ErrCodeMultiSub)
+			return nil, codeErr(ErrCodeMultiSub, "子智能体不可引用自身")
 		}
 	}
 	// 装载子智能体（存在性校验 + 闭包构造）
 	ctx, cancel := context.WithTimeout(context.Background(), chatHTTPClient.Timeout)
 	defer cancel()
 	run := func(sub SubAgentRef, input string) (string, error) {
-		var subAg model.LlmopsAgent
-		if err := global.GVA_DB.First(&subAg, sub.AgentId).Error; err != nil {
+		subAg, err := s.repo.FindAgent(s.dbh(), sub.AgentId)
+		if err != nil {
 			return "", fmt.Errorf("子智能体 %d 不存在", sub.AgentId)
 		}
 		msgs := make([]ChatMessage, 0, 2)

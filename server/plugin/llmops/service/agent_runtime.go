@@ -12,15 +12,15 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
 const (
-	ErrCodeSessionMiss   = 2269
-	ErrCodePlanParse     = 2270
-	agentHistoryWindow   = 10
+	ErrCodeSessionMiss = 2269
+	ErrCodePlanParse   = 2270
+	agentHistoryWindow = 10
 )
 
 // AgentPlan 任务拆解计划
@@ -87,21 +87,20 @@ func ParseAgentPlan(text string) (*AgentPlan, error) {
 			return &p, nil
 		}
 	}
-	return nil, fmt.Errorf("[%d]任务拆解计划解析失败", ErrCodePlanParse)
+	return nil, codeErr(ErrCodePlanParse, "任务拆解计划解析失败")
 }
 
 // CreateSession 创建会话
 func (s *LlmopsServiceStruct) CreateSession(agentId uint, userKey, title string) (*model.LlmopsAgentSession, error) {
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, agentId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	if _, err := s.repo.FindAgent(s.dbh(), agentId); err != nil {
+		return nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	if strings.TrimSpace(title) == "" {
 		title = "会话 " + timeNowShort()
 	}
 	sess := &model.LlmopsAgentSession{AgentId: agentId, Title: title, UserKey: strings.TrimSpace(userKey)}
-	if err := global.GVA_DB.Create(sess).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateAgentSession(s.dbh(), sess); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建会话失败", err)
 	}
 	return sess, nil
 }
@@ -111,10 +110,9 @@ func (s *LlmopsServiceStruct) GetSessionMessages(sessionId uint, limit int) ([]m
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	var list []model.LlmopsAgentMessage
-	err := global.GVA_DB.Where("session_id = ?", sessionId).Order("id desc").Limit(limit).Find(&list).Error
+	list, err := s.repo.AgentMessageList(s.dbh(), sessionId, limit)
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询会话消息失败", err)
 	}
 	// 反转为正序
 	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
@@ -189,13 +187,13 @@ func runAgentTurn(fn turnChatFunc, mode, sysPrompt string, history []ChatMessage
 
 // AgentChat 会话单轮（消息双写落库；返回回复与计划）
 func (s *LlmopsServiceStruct) AgentChat(sessionId uint, userMsg string) (string, *AgentPlan, error) {
-	var sess model.LlmopsAgentSession
-	if err := global.GVA_DB.First(&sess, sessionId).Error; err != nil {
-		return "", nil, fmt.Errorf("[%d]会话不存在", ErrCodeSessionMiss)
+	sess, err := s.repo.FindAgentSession(s.dbh(), sessionId)
+	if err != nil {
+		return "", nil, codeErr(ErrCodeSessionMiss, "会话不存在")
 	}
-	var ag model.LlmopsAgent
-	if err := global.GVA_DB.First(&ag, sess.AgentId).Error; err != nil {
-		return "", nil, fmt.Errorf("[%d]智能体不存在", ErrCodeAgentNotFound)
+	ag, err := s.repo.FindAgent(s.dbh(), sess.AgentId)
+	if err != nil {
+		return "", nil, codeErr(ErrCodeAgentNotFound, "智能体不存在")
 	}
 	// 干预机制前置（L03）：人工接管中拒自动回复；敏感词 block 拦 / replace 净化
 	if sess.TakenOver {
@@ -229,14 +227,14 @@ func (s *LlmopsServiceStruct) AgentChat(sessionId uint, userMsg string) (string,
 		b, _ := json.Marshal(plan)
 		planJSON = string(b)
 	}
-	err = global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&model.LlmopsAgentMessage{SessionId: sessionId, Role: "user", Content: userMsg}).Error; err != nil {
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateAgentMessage(tx, &model.LlmopsAgentMessage{SessionId: sessionId, Role: "user", Content: userMsg}); err != nil {
 			return err
 		}
-		return tx.Create(&model.LlmopsAgentMessage{SessionId: sessionId, Role: "assistant", Content: reply, PlanJSON: planJSON}).Error
+		return s.repo.CreateAgentMessage(tx, &model.LlmopsAgentMessage{SessionId: sessionId, Role: "assistant", Content: reply, PlanJSON: planJSON})
 	})
 	if err != nil {
-		return "", nil, err
+		return "", nil, errx.Wrap(ErrCodeLlmopsStore, "会话消息落库失败", err)
 	}
 	return reply, plan, nil
 }
