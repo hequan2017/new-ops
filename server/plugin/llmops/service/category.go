@@ -17,7 +17,6 @@ const (
 	ErrCodeCatHasChild  = 2219
 	ErrCodeCatCycle     = 2220
 	ErrCodeCatInUse     = 2221
-	ErrCodeAssetEvent   = 2222
 )
 
 // AssetEventActions 生命周期事件动作白名单

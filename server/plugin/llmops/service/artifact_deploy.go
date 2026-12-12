@@ -11,9 +11,6 @@ import (
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
-// 错误码（llmops 段续用）
-const ErrCodeArtifactReg = 2263
-
 // ArtifactModelIn 产物注册为模型服务入参
 type ArtifactModelIn struct {
 	ArtifactId uint   `json:"artifactId" binding:"required"`

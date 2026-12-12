@@ -15,8 +15,9 @@ import (
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
-// 错误码（llmops 段续用）
-const ErrCodeQuota = 2299
+// ErrCodeQuota 配额域错误码。原为 2299，与数据集域通用码 ErrCodeDatasetBad 撞号——后者有既有测试按码断言、
+// 保留 2299，本码让位到段内腾出的空号（原占用者 ErrCodeArtifactReg 从未被引用，已移除）
+const ErrCodeQuota = 2263
 
 // ValidQuotaScope 配额维度白名单
 func ValidQuotaScope(scope string) bool {

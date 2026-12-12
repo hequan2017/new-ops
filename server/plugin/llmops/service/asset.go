@@ -25,7 +25,7 @@ var DataAssetStatuses = []string{"draft", "parsed", "cataloged", "offline"}
 
 var LlmopsService = new(LlmopsServiceStruct)
 
-type LlmopsServiceStruct struct{}
+type LlmopsServiceStruct struct{ serviceBase }
 
 // ValidDataType 数据类型是否在白名单内
 func ValidDataType(t string) bool {

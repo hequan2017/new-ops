@@ -11,8 +11,9 @@ import (
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
-// 错误码（llmops 段续用）
-const ErrCodeIntervene = 2298
+// ErrCodeIntervene 敏感词域错误码。原为 2298，与提示词资产码 ErrCodePromptAssetKind 撞号——后者先定义、
+// 保留 2298，本码让位到段内腾出的空号（原占用者 ErrCodeAssetEvent 从未被引用，已移除）
+const ErrCodeIntervene = 2222
 
 // takeoverNotice 接管中自动回复文案
 const takeoverNotice = "本会话已由人工接管，自动回复暂停。请稍候或联系值守人员。"
