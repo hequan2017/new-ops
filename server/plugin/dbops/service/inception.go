@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/dbops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码接续 1701-1708
@@ -60,22 +62,21 @@ type auditRow struct {
 
 // GetInceptionConfig 读审核引擎配置（密码不回显）
 func (s *DbopsService) GetInceptionConfig() (*model.DbopsInceptionConfig, error) {
-	var cfg model.DbopsInceptionConfig
-	err := global.GVA_DB.Where("name = ?", "default").First(&cfg).Error
-	if err == gorm.ErrRecordNotFound {
+	cfg, err := s.repo.FindDefaultInceptionConfig(s.dbh())
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &model.DbopsInceptionConfig{Name: "default", Port: 4000, BackupPort: 3306}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeDbopsStore, "查询审核引擎配置失败", err)
 	}
 	cfg.BackupPassEnc = ""
-	return &cfg, nil
+	return cfg, nil
 }
 
 // SaveInceptionConfig 保存审核引擎配置（密码留空不改）
 func (s *DbopsService) SaveInceptionConfig(cfg *model.DbopsInceptionConfig) error {
 	if cfg == nil {
-		return newDbErr(ErrCodeOrderInvalid, "配置不能为空")
+		return errx.New(ErrCodeOrderInvalid, "配置不能为空")
 	}
 	cfg.Name = "default"
 	if cfg.Port <= 0 {
@@ -84,17 +85,23 @@ func (s *DbopsService) SaveInceptionConfig(cfg *model.DbopsInceptionConfig) erro
 	if cfg.BackupPort <= 0 {
 		cfg.BackupPort = 3306
 	}
-	var count int64
-	global.GVA_DB.Model(&model.DbopsInceptionConfig{}).Where("name = ?", "default").Count(&count)
+	db := s.dbh()
+	count, err := s.repo.InceptionConfigCountByName(db, "default")
+	if err != nil {
+		return errx.Wrap(ErrCodeDbopsStore, "查询审核引擎配置失败", err)
+	}
 	if count == 0 {
 		if cfg.BackupPassEnc != "" {
 			enc, err := crypto.Encrypt(cfg.BackupPassEnc)
 			if err != nil {
-				return fmt.Errorf("密码加密失败: %w", err)
+				return errx.Wrap(ErrCodeDbopsStore, "密码加密失败", err)
 			}
 			cfg.BackupPassEnc = enc
 		}
-		return global.GVA_DB.Create(cfg).Error
+		if err := s.repo.CreateInceptionConfig(db, cfg); err != nil {
+			return errx.Wrap(ErrCodeDbopsStore, "创建审核引擎配置失败", err)
+		}
+		return nil
 	}
 	updates := map[string]any{
 		"host": cfg.Host, "port": cfg.Port,
@@ -104,11 +111,14 @@ func (s *DbopsService) SaveInceptionConfig(cfg *model.DbopsInceptionConfig) erro
 	if cfg.BackupPassEnc != "" {
 		enc, err := crypto.Encrypt(cfg.BackupPassEnc)
 		if err != nil {
-			return fmt.Errorf("密码加密失败: %w", err)
+			return errx.Wrap(ErrCodeDbopsStore, "密码加密失败", err)
 		}
 		updates["backup_pass_enc"] = enc
 	}
-	return global.GVA_DB.Model(&model.DbopsInceptionConfig{}).Where("name = ?", "default").Updates(updates).Error
+	if err := s.repo.UpdateInceptionConfigColumns(db, "default", updates); err != nil {
+		return errx.Wrap(ErrCodeDbopsStore, "更新审核引擎配置失败", err)
+	}
+	return nil
 }
 
 // inceptionTarget 目标库连接信息（进 magic 首行注释选项）
@@ -135,10 +145,10 @@ func magicOptionSafe(s string) bool {
 // execute=1 执行+备份），定界为裸语句；工单未自带 use 时前置 use 目标库（库名走白名单校验）。
 func wrapMagicBlock(t inceptionTarget, body string, execute bool) (string, error) {
 	if !magicOptionSafe(t.Username) || !magicOptionSafe(t.Password) || !magicOptionSafe(t.InstanceHost) {
-		return "", newDbErr(ErrCodeOrderInvalid, "目标库凭据含注释选项非法字符（; */ 换行）")
+		return "", errx.New(ErrCodeOrderInvalid, "目标库凭据含注释选项非法字符（; */ 换行）")
 	}
 	if !sqlIdentifierReg.MatchString(t.Database) {
-		return "", newDbErr(ErrCodeOrderInvalid, "实例默认库名非法（仅字母数字下划线）: "+t.Database)
+		return "", errx.New(ErrCodeOrderInvalid, "实例默认库名非法（仅字母数字下划线）: "+t.Database)
 	}
 	var buf bytes.Buffer
 	buf.WriteString("/*--user=")
@@ -226,31 +236,32 @@ func readAllResultsets(rows *sql.Rows) ([]auditRow, error) {
 // 第二返回值 submitted：块是否已提交引擎——true 时即便返回 err，SQL 也可能已在目标库生效，
 // 调用方绝不能把工单回退到可执行态（重试会对生产库重复执行非幂等 DML）
 func (s *DbopsService) runInceptionBlock(order *model.DbopsOrder, execute bool) ([]auditRow, bool, error) {
-	var cfg model.DbopsInceptionConfig
-	if err := global.GVA_DB.Where("name = ?", "default").First(&cfg).Error; err != nil {
-		return nil, false, newDbErr(ErrCodeAuditNotConfigured, "SQL 审核引擎（goInception）未配置")
+	db := s.dbh()
+	cfg, err := s.repo.FindDefaultInceptionConfig(db)
+	if err != nil {
+		return nil, false, errx.New(ErrCodeAuditNotConfigured, "SQL 审核引擎（goInception）未配置")
 	}
 	host, port, user, pass, err := s.GetInstanceCredential(order.InstanceID)
 	if err != nil {
 		return nil, false, err
 	}
-	var inst model.DbopsInstance
-	global.GVA_DB.First(&inst, order.InstanceID)
+	// 取不到实例时保留零值行：默认库名为空会被 wrapMagicBlock 的库名白名单拒绝
+	inst, _ := s.repo.FindInstance(db, order.InstanceID)
 	block, berr := wrapMagicBlock(inceptionTarget{
 		InstanceHost: host, InstancePort: port, Username: user, Password: pass, Database: inst.Database,
 	}, order.AuditPayload, execute)
 	if berr != nil {
 		return nil, false, berr
 	}
-	db, err := sql.Open("mysql", engineDSN(&cfg))
+	edb, err := sql.Open("mysql", engineDSN(cfg))
 	if err != nil {
-		return nil, false, newDbErr(ErrCodeInceptionConnFailed, "审核引擎 DSN 无效: "+err.Error())
+		return nil, false, errx.New(ErrCodeInceptionConnFailed, "审核引擎 DSN 无效: "+err.Error())
 	}
-	defer db.Close()
-	if err := db.Ping(); err != nil {
-		return nil, false, newDbErr(ErrCodeInceptionConnFailed, "审核引擎连接失败: "+err.Error())
+	defer edb.Close()
+	if err := edb.Ping(); err != nil {
+		return nil, false, errx.New(ErrCodeInceptionConnFailed, "审核引擎连接失败: "+err.Error())
 	}
-	rows, qerr := queryEngineBlock(db, block)
+	rows, qerr := queryEngineBlock(edb, block)
 	if qerr != nil {
 		// 引擎对整体失败以 MySQL 错误回传（如连接目标库失败/语法 fatal）——未执行任何语句
 		return []auditRow{{ErrLevel: 2, ErrMsg: qerr.Error(), Stage: "CHECKED"}}, false, nil
@@ -262,14 +273,15 @@ func (s *DbopsService) runInceptionBlock(order *model.DbopsOrder, execute bool) 
 
 // AuditOrder 审核（errlevel=2 → 审核不通过保持待审核；全部通过 → 审核通过）
 func (s *DbopsService) AuditOrder(orderID uint, operator string) (*model.DbopsOrder, error) {
-	var order model.DbopsOrder
-	if err := global.GVA_DB.First(&order, orderID).Error; err != nil {
-		return nil, newDbErr(ErrCodeOrderNotFound, "工单不存在")
+	db := s.dbh()
+	order, err := s.repo.FindOrder(db, orderID)
+	if err != nil {
+		return nil, errx.New(ErrCodeOrderNotFound, "工单不存在")
 	}
 	if order.Status != model.OrderPending {
-		return nil, newDbErr(ErrCodeOrderInvalid, "工单不在待审核状态")
+		return nil, errx.New(ErrCodeOrderInvalid, "工单不在待审核状态")
 	}
-	rows, _, err := s.runInceptionBlock(&order, false) // 审核（execute=false）无执行副作用，忽略 submitted
+	rows, _, err := s.runInceptionBlock(order, false) // 审核（execute=false）无执行副作用，忽略 submitted
 	if err != nil {
 		return nil, err
 	}
@@ -286,39 +298,43 @@ func (s *DbopsService) AuditOrder(orderID uint, operator string) (*model.DbopsOr
 		status = model.OrderPending
 	}
 	// 乐观锁：仅待审核状态可更新（防审核与执行/取消并发互相覆盖）
-	res := global.GVA_DB.Model(&model.DbopsOrder{}).
-		Where("id = ? AND status = ?", orderID, model.OrderPending).
-		Updates(map[string]any{"status": status, "audit_result": resultBytes})
-	if res.Error != nil {
-		return nil, res.Error
+	affected, err := s.repo.UpdateOrderIfStatus(db, orderID, model.OrderPending, map[string]any{
+		"status": status, "audit_result": resultBytes,
+	})
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeDbopsStore, "更新工单审核结果失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return nil, newDbErr(ErrCodeOrderInvalid, "工单状态已变化，请刷新后重试")
+	if affected == 0 {
+		return nil, errx.New(ErrCodeOrderInvalid, "工单状态已变化，请刷新后重试")
 	}
-	global.GVA_DB.First(&order, orderID)
-	return &order, nil
+	fresh, ferr := s.repo.FindOrder(db, orderID) // 读回失败则返回内存中的工单（与原口径一致）
+	if ferr == nil {
+		order = fresh
+	}
+	return order, nil
 }
 
 // ExecuteOrder 执行已审核工单（结果含备份回滚语句查询）
 func (s *DbopsService) ExecuteOrder(orderID uint, operator string) (*model.DbopsOrder, error) {
-	var order model.DbopsOrder
-	if err := global.GVA_DB.First(&order, orderID).Error; err != nil {
-		return nil, newDbErr(ErrCodeOrderNotFound, "工单不存在")
+	db := s.dbh()
+	order, err := s.repo.FindOrder(db, orderID)
+	if err != nil {
+		return nil, errx.New(ErrCodeOrderNotFound, "工单不存在")
 	}
 	if order.Status != model.OrderApproved {
-		return nil, newDbErr(ErrCodeOrderInvalid, "工单不在审核通过状态，无法执行")
+		return nil, errx.New(ErrCodeOrderInvalid, "工单不在审核通过状态，无法执行")
 	}
 	// 乐观锁：仅审核通过状态可转入执行中——双击/并发执行会让 goInception 对生产库重复执行 SQL
-	res := global.GVA_DB.Model(&model.DbopsOrder{}).
-		Where("id = ? AND status = ?", orderID, model.OrderApproved).
-		Update("status", model.OrderExecuting)
-	if res.Error != nil {
-		return nil, res.Error
+	affected, err := s.repo.UpdateOrderIfStatus(db, orderID, model.OrderApproved, map[string]any{
+		"status": model.OrderExecuting,
+	})
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeDbopsStore, "更新工单状态失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return nil, newDbErr(ErrCodeOrderInvalid, "工单状态已变化，请刷新后重试")
+	if affected == 0 {
+		return nil, errx.New(ErrCodeOrderInvalid, "工单状态已变化，请刷新后重试")
 	}
-	rows, submitted, err := s.runInceptionBlock(&order, true)
+	rows, submitted, err := s.runInceptionBlock(order, true)
 	if err != nil {
 		if submitted {
 			// 提交后（结果读取阶段）失败：SQL 可能已在目标库生效——置"失败+结果未知"由人工核对，
@@ -329,15 +345,14 @@ func (s *DbopsService) ExecuteOrder(orderID uint, operator string) (*model.Dbops
 					ErrMsg: "执行结果未知（引擎连接中断，SQL 可能已生效，请人工核对目标库，不可直接重试）: " + err.Error()}},
 				"operator": operator, "finishedAt": now.Format(time.RFC3339),
 			})
-			global.GVA_DB.Model(&model.DbopsOrder{}).
-				Where("id = ? AND status = ?", orderID, model.OrderExecuting).
-				Updates(map[string]any{"status": model.OrderFailed, "exec_result": note, "finished_at": &now})
-			return nil, newDbErr(ErrCodeOrderInvalid, "执行结果未知，工单已置为失败，请人工核对目标库后处理: "+err.Error())
+			// 回写同为旁路：失败时工单滞留"执行中"，由启动清扫兜底
+			_, _ = s.repo.UpdateOrderIfStatus(db, orderID, model.OrderExecuting, map[string]any{
+				"status": model.OrderFailed, "exec_result": note, "finished_at": &now})
+			return nil, errx.New(ErrCodeOrderInvalid, "执行结果未知，工单已置为失败，请人工核对目标库后处理: "+err.Error())
 		}
 		// 提交前失败（配置/凭据/引擎连不通）：安全回退审核通过，可修复后重试
-		global.GVA_DB.Model(&model.DbopsOrder{}).
-			Where("id = ? AND status = ?", orderID, model.OrderExecuting).
-			Update("status", model.OrderApproved)
+		_, _ = s.repo.UpdateOrderIfStatus(db, orderID, model.OrderExecuting, map[string]any{
+			"status": model.OrderApproved})
 		return nil, err
 	}
 	hasError := false
@@ -347,7 +362,7 @@ func (s *DbopsService) ExecuteOrder(orderID uint, operator string) (*model.Dbops
 			break
 		}
 	}
-	rollbacks := s.fetchRollbacks(&order, rows)
+	rollbacks := s.fetchRollbacks(order, rows)
 	status := model.OrderSuccess
 	if hasError {
 		status = model.OrderFailed
@@ -359,14 +374,17 @@ func (s *DbopsService) ExecuteOrder(orderID uint, operator string) (*model.Dbops
 	}
 	// 终态写库失败必须显式暴露（原忽略错误：写失败或进程崩溃会让工单永久卡在"执行中"，
 	// 后续审核/取消/删除全被状态守卫拦死）
-	if uerr := global.GVA_DB.Model(&model.DbopsOrder{}).Where("id = ?", orderID).Updates(map[string]any{
+	if uerr := s.repo.UpdateOrderColumns(db, orderID, map[string]any{
 		"status": status, "exec_result": marshalRows(execPayload), "finished_at": &now,
-	}).Error; uerr != nil {
+	}); uerr != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("dbops 工单 %d 终态写库失败（状态 %s 未落库，可能滞留执行中）: %v", orderID, status, uerr))
-		return nil, fmt.Errorf("执行已完成但终态写库失败，请刷新确认工单状态: %w", uerr)
+		return nil, errx.Wrap(ErrCodeDbopsStore, "执行已完成但终态写库失败，请刷新确认工单状态", uerr)
 	}
-	global.GVA_DB.First(&order, orderID)
-	return &order, nil
+	fresh, ferr := s.repo.FindOrder(db, orderID) // 读回失败则返回内存中的工单（与原口径一致）
+	if ferr == nil {
+		order = fresh
+	}
+	return order, nil
 }
 
 // SweepStuckExecuting 清扫滞留"执行中"的工单：执行中状态无任何流转出口（审核/取消都要求其他
@@ -378,13 +396,13 @@ func (s *DbopsService) SweepStuckExecuting() {
 		"rows": []auditRow{{ErrLevel: 2, Stage: "CHECKED",
 			ErrMsg: "执行中断（服务重启或终态写库失败），结果未知，请人工核对目标库后处理"}},
 	})
-	res := global.GVA_DB.Model(&model.DbopsOrder{}).
-		Where("status = ? AND updated_at < ?", model.OrderExecuting, cutoff).
-		Updates(map[string]any{"status": model.OrderFailed, "exec_result": note, "finished_at": time.Now()})
-	if res.Error != nil {
-		global.GVA_LOG.Error("dbops 滞留执行中工单清扫失败: " + res.Error.Error())
-	} else if res.RowsAffected > 0 {
-		global.GVA_LOG.Info(fmt.Sprintf("dbops 清扫滞留执行中工单 %d 单（置失败/结果未知）", res.RowsAffected))
+	affected, err := s.repo.FailOrdersStaleInStatus(s.dbh(), model.OrderExecuting, cutoff, map[string]any{
+		"status": model.OrderFailed, "exec_result": note, "finished_at": time.Now(),
+	})
+	if err != nil {
+		global.GVA_LOG.Error("dbops 滞留执行中工单清扫失败: " + err.Error())
+	} else if affected > 0 {
+		global.GVA_LOG.Info(fmt.Sprintf("dbops 清扫滞留执行中工单 %d 单（置失败/结果未知）", affected))
 	}
 }
 
@@ -392,8 +410,8 @@ func (s *DbopsService) SweepStuckExecuting() {
 // 库名优先取结果集 backup_dbname（引擎权威口径），兜底按 <host点转下划线>_<端口>_<库名> 推导；
 // 信息表 $_$Inception_backup_information$_$（opid_time→tablename），回滚语句在同名回滚表。
 func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) []map[string]string {
-	var cfg model.DbopsInceptionConfig
-	if err := global.GVA_DB.Where("name = ?", "default").First(&cfg).Error; err != nil || cfg.BackupHost == "" {
+	cfg, err := s.repo.FindDefaultInceptionConfig(s.dbh())
+	if err != nil || cfg.BackupHost == "" {
 		return nil
 	}
 	pass := ""
@@ -404,8 +422,7 @@ func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) 
 		}
 		pass = p
 	}
-	var inst model.DbopsInstance
-	global.GVA_DB.First(&inst, order.InstanceID)
+	inst, _ := s.repo.FindInstance(s.dbh(), order.InstanceID)
 	dbName := inst.Database
 	if !sqlIdentifierReg.MatchString(dbName) {
 		return nil
@@ -422,10 +439,6 @@ func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) 
 		defer sqlDB.Close()
 	}
 	out := []map[string]string{}
-	type rollbackRec struct {
-		OpidTime          string
-		RollbackStatement string
-	}
 	// 按 schema 分组批量取回滚语句：原逐语句 2 次查询（信息表+回滚表），500 语句工单即
 	// 1000 次串行往返，备份库慢时把同步的 ExecuteOrder 请求拖到分钟级
 	schemaOfRow := func(r auditRow) string {
@@ -450,19 +463,12 @@ func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) 
 	}
 	tableBySeq := map[string]string{}
 	for schema, seqs := range seqsBySchema {
-		type infoRow struct {
-			OpidTime  string
-			Tablename string
-		}
-		var infos []infoRow
-		if err := backup.Table(schema+".$_$Inception_backup_information$_$").
-			Select("opid_time, tablename").Where("opid_time IN ?", seqs).Scan(&infos).Error; err != nil {
+		infos, err := s.repo.BackupInfoTableBySeq(backup, schema, seqs)
+		if err != nil {
 			continue
 		}
-		for _, ir := range infos {
-			if ir.Tablename != "" {
-				tableBySeq[ir.OpidTime] = schema + "." + ir.Tablename
-			}
+		for opid, table := range infos {
+			tableBySeq[opid] = table
 		}
 	}
 	seqsByTable := map[string][]string{}
@@ -470,9 +476,8 @@ func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) 
 		seqsByTable[table] = append(seqsByTable[table], seq)
 	}
 	for table, seqs := range seqsByTable {
-		var recs []rollbackRec
-		if err := backup.Table(table).Select("opid_time, rollback_statement").
-			Where("opid_time IN ?", seqs).Scan(&recs).Error; err != nil {
+		recs, err := s.repo.BackupRollbackStatements(backup, table, seqs)
+		if err != nil {
 			continue
 		}
 		for _, rec := range recs {
@@ -486,16 +491,16 @@ func (s *DbopsService) fetchRollbacks(order *model.DbopsOrder, rows []auditRow) 
 
 // TestInception 测试审核引擎连通（TCP 探活；真实审核靠目标库凭据，逐工单验证）
 func (s *DbopsService) TestInception() (bool, string, error) {
-	var cfg model.DbopsInceptionConfig
-	if err := global.GVA_DB.Where("name = ?", "default").First(&cfg).Error; err != nil {
-		return false, "", newDbErr(ErrCodeAuditNotConfigured, "SQL 审核引擎（goInception）未配置")
+	cfg, err := s.repo.FindDefaultInceptionConfig(s.dbh())
+	if err != nil {
+		return false, "", errx.New(ErrCodeAuditNotConfigured, "SQL 审核引擎（goInception）未配置")
 	}
 	if cfg.Host == "" {
-		return false, "", newDbErr(ErrCodeInceptionConnFailed, "引擎主机未配置")
+		return false, "", errx.New(ErrCodeInceptionConnFailed, "引擎主机未配置")
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)), 3*time.Second)
 	if err != nil {
-		return false, "", newDbErr(ErrCodeInceptionConnFailed, "引擎不可达: "+err.Error())
+		return false, "", errx.New(ErrCodeInceptionConnFailed, "引擎不可达: "+err.Error())
 	}
 	_ = conn.Close()
 	return true, "goInception 端口可达（真实审核需目标库凭据可用）", nil

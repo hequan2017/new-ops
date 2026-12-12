@@ -10,6 +10,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	dbModel "github.com/hequan2017/new-ops/server/plugin/dbops/model"
 	"github.com/hequan2017/new-ops/server/plugin/dbops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -57,7 +58,7 @@ func (a *dbopsApi) CreateInstance(c *gin.Context) {
 		return
 	}
 	if err := dbSvc.CreateInstance(req.toModel()); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "创建失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -79,7 +80,7 @@ func (a *dbopsApi) UpdateInstance(c *gin.Context) {
 		return
 	}
 	if err := dbSvc.UpdateInstance(req.toModel()); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "更新失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -100,7 +101,7 @@ func (a *dbopsApi) DeleteInstance(c *gin.Context) {
 		return
 	}
 	if err := dbSvc.DeleteInstance(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -118,7 +119,7 @@ func (a *dbopsApi) DeleteInstance(c *gin.Context) {
 func (a *dbopsApi) ListInstances(c *gin.Context) {
 	list, err := dbSvc.GetInstanceList(c.Query("keyword"), c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -140,7 +141,7 @@ func (a *dbopsApi) TestInstance(c *gin.Context) {
 	}
 	online, detail, err := dbSvc.TestConnection(uint(id))
 	if err != nil {
-		response.FailWithMessage("检测失败（离线）: "+err.Error(), c)
+		errx.Respond(c, err, "检测失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"online": online, "detail": detail}, "检测通过", c)
@@ -168,7 +169,7 @@ func (a *dbopsApi) CreateOrder(c *gin.Context) {
 	order, err := dbSvc.CreateOrder(req.InstanceID, req.Title, req.SqlText,
 		utils.GetUserName(c), utils.GetUserID(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "创建失败")
 		return
 	}
 	response.OkWithDetailed(order, "创建成功", c)
@@ -189,7 +190,7 @@ func (a *dbopsApi) AuditOrder(c *gin.Context) {
 		return
 	}
 	if _, err := dbSvc.AuditOrder(uint(id), utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "审核失败")
 		return
 	}
 	response.OkWithMessage("审核完成", c)
@@ -210,7 +211,7 @@ func (a *dbopsApi) CancelOrder(c *gin.Context) {
 		return
 	}
 	if err := dbSvc.CancelOrder(uint(id), utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "取消失败")
 		return
 	}
 	response.OkWithMessage("取消成功", c)
@@ -235,7 +236,7 @@ func (a *dbopsApi) ListOrders(c *gin.Context) {
 	list, total, err := dbSvc.GetOrderList(req.Page, req.PageSize, req.Creator, req.Status,
 		utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{

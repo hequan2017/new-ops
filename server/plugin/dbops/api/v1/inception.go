@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	dbModel "github.com/hequan2017/new-ops/server/plugin/dbops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -20,7 +21,7 @@ import (
 func (a *dbopsApi) GetInceptionConfig(c *gin.Context) {
 	cfg, err := dbSvc.GetInceptionConfig()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithData(cfg, c)
@@ -49,7 +50,7 @@ func (a *dbopsApi) SaveInceptionConfig(c *gin.Context) {
 	cfg := req.DbopsInceptionConfig
 	cfg.BackupPassEnc = req.BackupPass
 	if err := dbSvc.SaveInceptionConfig(&cfg); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithMessage("保存成功", c)
@@ -65,7 +66,7 @@ func (a *dbopsApi) SaveInceptionConfig(c *gin.Context) {
 func (a *dbopsApi) TestInception(c *gin.Context) {
 	ok, msg, err := dbSvc.TestInception()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "测试失败")
 		return
 	}
 	if !ok {
@@ -91,7 +92,7 @@ func (a *dbopsApi) ExecuteOrder(c *gin.Context) {
 	}
 	order, err := dbSvc.ExecuteOrder(uint(id), utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "执行失败")
 		return
 	}
 	response.OkWithDetailed(order, "执行完成", c)
