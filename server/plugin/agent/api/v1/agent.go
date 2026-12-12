@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	agentSvc "github.com/hequan2017/new-ops/server/plugin/agent/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -37,7 +38,7 @@ func (a *agentApi) IssueToken(c *gin.Context) {
 	}
 	inst, token, err := agentSvc.AgentSvc.IssueAgentToken(req.AssetID, req.Labels)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{
@@ -56,7 +57,7 @@ func (a *agentApi) IssueToken(c *gin.Context) {
 func (a *agentApi) ListInstances(c *gin.Context) {
 	list, err := agentSvc.AgentSvc.ListAgentInstances()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(list, c)
@@ -77,7 +78,7 @@ func (a *agentApi) RevokeInstance(c *gin.Context) {
 		return
 	}
 	if err := agentSvc.AgentSvc.RevokeAgentToken(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("吊销成功", c)
@@ -107,7 +108,7 @@ func (a *agentApi) TaskExec(c *gin.Context) {
 	}
 	r, err := agentSvc.AgentSvc.RunTask(utils.GetUserName(c), req.AssetID, req.Command, req.TimeoutSec)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(r, c)
@@ -129,7 +130,7 @@ func (a *agentApi) TaskList(c *gin.Context) {
 	assetID, _ := strconv.ParseUint(c.Query("assetId"), 10, 64)
 	list, total, err := agentSvc.AgentSvc.ListAgentTasks(page, pageSize, uint(assetID))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{
@@ -162,7 +163,7 @@ func (a *agentApi) FilePush(c *gin.Context) {
 	}
 	r, err := agentSvc.AgentSvc.PushFile(utils.GetUserName(c), req.AssetID, req.LocalPath, req.RemotePath, req.Mode)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(r, c)
@@ -192,12 +193,12 @@ func (a *agentApi) K8sAgentYAML(c *gin.Context) {
 	}
 	_, token, err := agentSvc.AgentSvc.IssueAgentToken(req.AssetID, "")
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	y, err := agentSvc.RenderK8sAgentDeployment(req.ServerAddr, req.Image, token)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithData(gin.H{"yaml": y, "tokenHint": token[len(token)-4:]}, c)

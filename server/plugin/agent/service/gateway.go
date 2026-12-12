@@ -18,7 +18,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hequan2017/new-ops/server/global"
 	model "github.com/hequan2017/new-ops/server/plugin/agent/model"
+	"github.com/hequan2017/new-ops/server/plugin/agent/repo"
 	monitorModel "github.com/hequan2017/new-ops/server/plugin/monitor/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
@@ -44,7 +46,7 @@ var agentUpgrader = websocket.Upgrader{
 }
 
 // AgentService Agent 网关服务
-type AgentService struct{}
+type AgentService struct{ serviceBase }
 
 var AgentSvc = new(AgentService)
 
@@ -182,9 +184,9 @@ func (s *AgentService) IssueAgentToken(assetID uint, labels string) (*model.Agen
 		return nil, "", newAgentErr(ErrCodeAgentParamInvalid, "assetId 必填")
 	}
 	var inst model.AgentInstance
-	err := global.GVA_DB.Where("asset_id = ?", assetID).First(&inst).Error
+	err := s.repo.FindAgentInstanceByAssetID(s.dbh(), assetID, &inst)
 	if err != nil && err != gorm.ErrRecordNotFound {
-		return nil, "", err
+		return nil, "", errx.Wrap(ErrCodeAgentStore, "查询接入实例失败", err)
 	}
 	token, gerr := GenerateAgentToken()
 	if gerr != nil {
@@ -199,15 +201,18 @@ func (s *AgentService) IssueAgentToken(assetID uint, labels string) (*model.Agen
 	inst.TokenHint = token[len(token)-4:]
 	inst.Version = ""
 	inst.LastHeartbeat = nil
-	if err := global.GVA_DB.Save(&inst).Error; err != nil {
-		return nil, "", err
+	if err := s.repo.SaveAgentInstance(s.dbh(), &inst); err != nil {
+		return nil, "", errx.Wrap(ErrCodeAgentStore, "保存接入实例失败", err)
 	}
 	return &inst, token, nil
 }
 
 // RevokeAgentToken 吊销注册（删除实例登记，Agent 下次注册即被拒）
 func (s *AgentService) RevokeAgentToken(id uint) error {
-	return global.GVA_DB.Delete(&model.AgentInstance{}, id).Error
+	if err := s.repo.DeleteAgentInstance(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeAgentStore, "吊销接入实例失败", err)
+	}
+	return nil
 }
 
 // AgentInstanceView 实例视图（状态按心跳计算）
@@ -220,18 +225,13 @@ type AgentInstanceView struct {
 
 // ListAgentInstances 实例列表（联资产主机名/IP，状态计算）
 func (s *AgentService) ListAgentInstances() ([]AgentInstanceView, error) {
-	var list []model.AgentInstance
-	if err := global.GVA_DB.Order("id DESC").Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.AgentInstanceList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeAgentStore, "查询接入实例列表失败", err)
 	}
-	type hostRow struct {
-		ID       uint
-		Hostname string
-		IP       string
-	}
-	var hosts []hostRow
-	global.GVA_DB.Table("asset_hosts").Select("id, hostname, ip").Find(&hosts)
-	hostMap := map[uint]hostRow{}
+	// 主机简表只用于回显主机名/IP，读不到时留空即可，不让整个实例列表失败（沿用原实现的忽略口径）
+	hosts, _ := s.repo.AgentHostBriefList(s.dbh())
+	hostMap := map[uint]repo.AgentHostBrief{}
 	for _, h := range hosts {
 		hostMap[h.ID] = h
 	}
@@ -268,7 +268,7 @@ func (s *AgentService) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var inst model.AgentInstance
-	if err := global.GVA_DB.Where("token_hash = ?", HashAgentToken(first.Token)).First(&inst).Error; err != nil {
+	if err := s.repo.FindAgentInstanceByTokenHash(s.dbh(), HashAgentToken(first.Token), &inst); err != nil {
 		writeRegisterAck(conn, agentFrame{Type: "register_fail", TS: time.Now().Unix(), Msg: "令牌无效或已吊销"})
 		return
 	}
@@ -282,7 +282,8 @@ func (s *AgentService) HandleWS(w http.ResponseWriter, r *http.Request) {
 		startedAt := now.Add(-time.Duration(first.Agent.UptimeSec) * time.Second)
 		updates["started_at"] = &startedAt
 	}
-	global.GVA_DB.Model(&inst).Updates(updates)
+	// 注册信息更新失败不阻断注册（agent 已通过令牌鉴权，WS 连接流程不受影响）——保持忽略
+	_ = s.repo.UpdateAgentInstanceColumns(s.dbh(), &inst, updates)
 	if err := writeRegisterAck(conn, agentFrame{Type: "register_ok", TS: now.Unix()}); err != nil {
 		return
 	}
@@ -336,7 +337,8 @@ func (s *AgentService) touchHeartbeat(inst *model.AgentInstance, now time.Time) 
 		}
 	}
 	hbSyncMap.Store(inst.ID, now)
-	global.GVA_DB.Model(inst).Update("last_heartbeat", &now)
+	// 心跳热路径：落库失败不改变连接处理流程（15s 节流后的下个心跳帧会再更新）——保持忽略
+	_ = s.repo.UpdateAgentInstanceColumns(s.dbh(), inst, map[string]any{"last_heartbeat": &now})
 }
 
 // writeRegisterAck 注册阶段应答（写入前 10s 超时，防僵死对端把网关协程挂死——与业务帧同口径）
@@ -374,7 +376,7 @@ func (s *AgentService) storeMetrics(assetID uint, points []agentPoint) {
 	for _, p := range clean {
 		rows = append(rows, monitorModel.MonitorMetric{AssetID: assetID, Name: p.Name, Value: p.Value, TS: now})
 	}
-	if err := global.GVA_DB.Create(&rows).Error; err != nil {
+	if err := s.repo.CreateAgentMetrics(s.dbh(), rows); err != nil {
 		// 原静默丢弃：指标消失无任何痕迹，排障无从下手
 		global.GVA_LOG.Error(fmt.Sprintf("agent 指标落库失败（asset %d, %d 点）: %v", assetID, len(rows), err))
 	}
@@ -394,11 +396,8 @@ func WriteToAgent(assetID uint, v any) error {
 	return ac.Conn.WriteJSON(v)
 }
 
-func newAgentErr(code int, msg string) error { return &agentError{Code: code, Msg: msg} }
+// agentError 带业务错误码的错误：类型别名为内核 errx.AppError，分段码经 errx.Respond 直达响应 code 字段
+// （既有调用点与 errors.As / 类型断言零改动）
+type agentError = errx.AppError
 
-type agentError struct {
-	Code int
-	Msg  string
-}
-
-func (e *agentError) Error() string { return e.Msg }
+func newAgentErr(code int, msg string) error { return errx.New(code, msg) }

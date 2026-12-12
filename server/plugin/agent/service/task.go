@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hequan2017/new-ops/server/global"
 	model "github.com/hequan2017/new-ops/server/plugin/agent/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // agent 任务参数与留存上限
@@ -92,17 +93,11 @@ func (s *AgentService) ListAgentTasks(page, pageSize int, assetID uint) ([]model
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 10
 	}
-	db := global.GVA_DB.Model(&model.AgentTask{})
-	if assetID > 0 {
-		db = db.Where("asset_id = ?", assetID)
+	list, total, err := s.repo.AgentTaskPage(s.dbh(), page, pageSize, assetID)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeAgentStore, "查询任务列表失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.AgentTask
-	err := db.Order("id DESC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // resolveTaskResult task_result 帧路由到等待方（读循环调用；无等待方/重复回传直接丢弃）
@@ -138,7 +133,8 @@ func taskStatusOf(exitCode int, errMsg string) string {
 
 // persistTask 任务留痕（best-effort：留痕失败仅记日志，不阻断调用方）
 func (s *AgentService) persistTask(operator string, assetID uint, typ, command, status string, r *TaskResult) {
-	if global.GVA_DB == nil {
+	db := s.dbh()
+	if db == nil {
 		return
 	}
 	now := time.Now()
@@ -147,7 +143,7 @@ func (s *AgentService) persistTask(operator string, assetID uint, typ, command, 
 		ExitCode: r.ExitCode, Output: truncateBytes(r.Output, maxTaskOutputBytes), ErrMsg: r.ErrMsg,
 		ElapsedMs: r.ElapsedMs, Operator: operator, FinishedAt: &now,
 	}
-	if err := global.GVA_DB.Create(&row).Error; err != nil {
+	if err := s.repo.CreateAgentTask(db, &row); err != nil {
 		global.GVA_LOG.Error("agent 任务留痕失败: " + err.Error())
 	}
 }
