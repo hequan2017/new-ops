@@ -15,8 +15,9 @@ import (
 	"time"
 
 	"github.com/hequan2017/new-ops/server/global"
-	assetModel "github.com/hequan2017/new-ops/server/plugin/asset/model"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/model"
+	"github.com/hequan2017/new-ops/server/plugin/monitor/repo"
+	"gorm.io/gorm"
 )
 
 // evaluateMetric 规则评估（纯逻辑，可单测）：
@@ -44,8 +45,8 @@ func evaluateMetric(values []float64, operator string, threshold float64) bool {
 // 指标规则为 DB 查询型串行执行；端口探活规则含 2s 拨号超时，并发评估（上限 10）
 // 避免 N 条不可达端口把采集轮拖长 N×2s。
 func (s *MonitorService) EvalAllRules() {
-	var rules []model.MonitorAlertRule
-	global.GVA_DB.Where("enabled = ?", true).Find(&rules)
+	// 规则列表读取失败按空列表处理（本轮不评估任何规则）：采集/告警主流程不因此中断，保持原忽略口径
+	rules, _ := s.repo.MonitorAlertRuleEnabledList(s.dbh())
 	sem := make(chan struct{}, 10)
 	var wg sync.WaitGroup
 	for i := range rules {
@@ -78,9 +79,8 @@ func (s *MonitorService) evalMetricRule(rule *model.MonitorAlertRule) {
 	if dur <= 0 {
 		dur = 1
 	}
-	var pts []model.MonitorMetric
-	global.GVA_DB.Where("asset_id = ? AND name = ?", rule.AssetID, rule.MetricName).
-		Order("ts DESC").Limit(dur).Find(&pts)
+	// 采样点读取失败按采样不足处理（本轮不评估），保持原忽略口径
+	pts, _ := s.repo.MonitorMetricRecentList(s.dbh(), rule.AssetID, rule.MetricName, dur)
 	if len(pts) < dur {
 		return // 采样不足，不评估
 	}
@@ -98,7 +98,7 @@ func (s *MonitorService) evalMetricRule(rule *model.MonitorAlertRule) {
 
 // evalPortRule 端口探活规则评估（TCP 可达，2s 超时）
 func (s *MonitorService) evalPortRule(rule *model.MonitorAlertRule) {
-	ip := ruleAssetIP(rule.AssetID)
+	ip := ruleAssetIP(s.dbh(), rule.AssetID)
 	if ip == "" {
 		return
 	}
@@ -121,24 +121,24 @@ func (s *MonitorService) fireAlert(rule *model.MonitorAlertRule, summary string,
 	if silence <= 0 {
 		silence = 30 * time.Minute
 	}
-	var recent model.MonitorAlertEvent
+	db := s.dbh()
 	// 仅对未恢复事件去重：已恢复事件也计入会把"恢复后窗口内再次故障"静默吞掉，最长整个窗口丢告警
-	q := global.GVA_DB.Where("rule_id = ? AND fired_at > ? AND resolved_at IS NULL", rule.ID, time.Now().Add(-silence)).
-		Order("id DESC").First(&recent)
-	if q.Error == nil {
+	// 查询出错与无记录同判（不细分 ErrRecordNotFound）：视为窗口内无未恢复告警，继续触发
+	if _, err := s.repo.FindMonitorAlertEventUnresolvedAfter(db, rule.ID, time.Now().Add(-silence)); err == nil {
 		return // 静默窗口内已有未恢复的告警
 	}
 	ev := &model.MonitorAlertEvent{
 		RuleID: rule.ID, AssetID: rule.AssetID,
-		Summary: "[白泽告警] " + ruleAssetName(rule.AssetID) + " " + summary,
+		Summary: "[白泽告警] " + ruleAssetName(db, rule.AssetID) + " " + summary,
 		Value:   value, FiredAt: time.Now(),
 	}
-	if err := global.GVA_DB.Create(ev).Error; err != nil {
+	if err := s.repo.CreateMonitorAlertEvent(db, ev); err != nil {
 		return
 	}
 	if rule.WebhookURL != "" && isHTTPURL(rule.WebhookURL) {
 		if err := pushDingTalk(rule.WebhookURL, ev.Summary); err == nil {
-			global.GVA_DB.Model(ev).Update("notified", true)
+			// notified 回写失败仅影响"已通知"标记，不改变告警流程，保持原忽略口径
+			_ = s.repo.UpdateMonitorAlertEventNotified(db, ev)
 		}
 	}
 }
@@ -146,9 +146,8 @@ func (s *MonitorService) fireAlert(rule *model.MonitorAlertRule, summary string,
 // resolveAlert 恢复告警（关闭该规则最近的未恢复事件）
 func (s *MonitorService) resolveAlert(rule *model.MonitorAlertRule, summary string) {
 	now := time.Now()
-	global.GVA_DB.Model(&model.MonitorAlertEvent{}).
-		Where("rule_id = ? AND resolved_at IS NULL", rule.ID).
-		Update("resolved_at", &now)
+	// 恢复回写失败仅影响恢复时间记录，不改变告警流程，保持原忽略口径
+	_ = s.repo.UpdateMonitorAlertEventResolvedByRule(s.dbh(), rule.ID, now)
 	_ = summary // 恢复通知暂不推送（降噪），事件表可查恢复时间
 }
 
@@ -182,18 +181,18 @@ func isHTTPURL(u string) bool {
 }
 
 // ruleAssetName 规则关联资产名（缓存友好取一次）
-func ruleAssetName(assetID uint) string {
-	var h assetModel.AssetHost
-	if err := global.GVA_DB.Select("hostname", "ip").First(&h, assetID).Error; err != nil {
+func ruleAssetName(db *gorm.DB, assetID uint) string {
+	h, err := repo.Repo{}.FindMonitorRuleAssetNameIP(db, assetID)
+	if err != nil {
 		return fmt.Sprintf("资产#%d", assetID)
 	}
 	return fmt.Sprintf("%s(%s)", h.Hostname, h.IP)
 }
 
 // ruleAssetIP 资产 IP
-func ruleAssetIP(assetID uint) string {
-	var h assetModel.AssetHost
-	if err := global.GVA_DB.Select("ip").First(&h, assetID).Error; err != nil {
+func ruleAssetIP(db *gorm.DB, assetID uint) string {
+	h, err := repo.Repo{}.FindMonitorRuleAssetIP(db, assetID)
+	if err != nil {
 		return ""
 	}
 	return h.IP

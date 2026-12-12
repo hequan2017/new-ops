@@ -16,6 +16,7 @@ import (
 	assetModel "github.com/hequan2017/new-ops/server/plugin/asset/model"
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // perfCmd 性能采样命令（cpu/net 两次采样间隔 1s；NET 标记行分块供解析）
@@ -265,16 +266,10 @@ func (s *MonitorService) CollectAll() {
 	// 跳过已装在线 agent 的资产：SSH 采样（1s 窗口口径）与 agent 30s 上报双通道并行，
 	// 同一指标序列混入两种口径的点（图表毛刺）且白白消耗 SSH 并发与凭据解密。
 	// 直查表名避免 monitor→agent import 环（agent 已依赖 monitor 指标模型）；90s 为 agent 在线 TTL
-	var agentAssetIDs []uint
-	global.GVA_DB.Table("agent_instances").
-		Where("last_heartbeat > ?", time.Now().Add(-agentOnlineTTL)).
-		Pluck("asset_id", &agentAssetIDs)
-	db := global.GVA_DB.Where("credential_id IS NOT NULL AND status != ?", assetModel.AssetStatusRetired)
-	if len(agentAssetIDs) > 0 {
-		db = db.Where("id NOT IN ?", agentAssetIDs)
-	}
-	var hosts []*assetModel.AssetHost
-	db.Find(&hosts)
+	// 在线 agent/待采集主机两处读取失败分别按「无在线 agent」「空列表」处理（本轮全量 SSH 采样/不采集），
+	// 采集主流程不因此中断，保持原忽略口径
+	agentAssetIDs, _ := s.repo.MonitorAgentOnlineAssetIDs(s.dbh(), time.Now().Add(-agentOnlineTTL))
+	hosts, _ := s.repo.MonitorCollectHostList(s.dbh(), agentAssetIDs)
 	sem := make(chan struct{}, collectConcurrency)
 	var wg sync.WaitGroup
 	for _, h := range hosts {
@@ -303,7 +298,8 @@ func (s *MonitorService) CollectAll() {
 				{AssetID: h.ID, Name: model.MetricNetRxKBs, Value: round2(sample.NetRxKBs), TS: now},
 				{AssetID: h.ID, Name: model.MetricNetTxKBs, Value: round2(sample.NetTxKBs), TS: now},
 			}
-			global.GVA_DB.Create(&rows)
+			// 指标批量落库失败仅丢本轮样本（下一轮重采），不影响采集流程与其余主机，保持原忽略口径
+			_ = s.repo.CreateMonitorMetrics(s.dbh(), rows)
 		}(h)
 	}
 	wg.Wait()
@@ -318,14 +314,11 @@ func round2(v float64) float64 {
 
 // GetMetrics 查询主机指标序列（时间升序，上限 2000 点）
 func (s *MonitorService) GetMetrics(assetID uint, names []string, since time.Time) ([]model.MonitorMetric, error) {
-	db := global.GVA_DB.Model(&model.MonitorMetric{}).
-		Where("asset_id = ? AND ts >= ?", assetID, since)
-	if len(names) > 0 {
-		db = db.Where("name IN ?", names)
+	list, err := s.repo.MonitorMetricList(s.dbh(), assetID, names, since)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeMonitorStore, "查询指标序列失败", err)
 	}
-	var list []model.MonitorMetric
-	err := db.Order("ts ASC").Limit(2000).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // lastPruneUnix 清理降频水位（每小时最多一次；采集轮 5 分钟一次无需每轮清）
@@ -345,13 +338,12 @@ func (s *MonitorService) PruneOld() {
 	}
 	cutoff := time.Now().Add(-30 * 24 * time.Hour)
 	for {
-		res := global.GVA_DB.Where("id IN (SELECT id FROM monitor_metrics WHERE ts < ? LIMIT 5000)", cutoff).
-			Delete(&model.MonitorMetric{})
-		if res.Error != nil {
-			global.GVA_LOG.Error("monitor 指标清理分批删除失败: " + res.Error.Error())
+		affected, err := s.repo.DeleteMonitorMetricsBefore(s.dbh(), cutoff)
+		if err != nil {
+			global.GVA_LOG.Error("monitor 指标清理分批删除失败: " + err.Error())
 			return
 		}
-		if res.RowsAffected == 0 {
+		if affected == 0 {
 			return
 		}
 	}

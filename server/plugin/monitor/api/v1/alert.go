@@ -12,11 +12,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/model/common/request"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/model"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -44,8 +44,8 @@ func (a *alertApi) CreateRule(c *gin.Context) {
 		response.FailWithMessage(err.Error(), c)
 		return
 	}
-	if err := global.GVA_DB.Create(&r).Error; err != nil {
-		response.FailWithMessage(err.Error(), c)
+	if err := service.Service.Monitor.CreateAlertRule(&r); err != nil {
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -70,13 +70,8 @@ func (a *alertApi) UpdateRule(c *gin.Context) {
 		response.FailWithMessage(err.Error(), c)
 		return
 	}
-	if err := global.GVA_DB.Model(&model.MonitorAlertRule{}).Where("id = ?", r.ID).Updates(map[string]any{
-		"asset_id": r.AssetID, "type": r.Type, "metric_name": r.MetricName,
-		"operator": r.Operator, "threshold": r.Threshold, "port": r.Port,
-		"duration": r.Duration, "silence_min": r.SilenceMin,
-		"webhook_url": r.WebhookURL, "enabled": r.Enabled, "notes": r.Notes,
-	}).Error; err != nil {
-		response.FailWithMessage(err.Error(), c)
+	if err := service.Service.Monitor.UpdateAlertRule(&r); err != nil {
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -96,7 +91,10 @@ func (a *alertApi) DeleteRule(c *gin.Context) {
 		response.FailWithMessage("id 无效", c)
 		return
 	}
-	global.GVA_DB.Delete(&model.MonitorAlertRule{}, id)
+	if err := service.Service.Monitor.DeleteAlertRule(uint(id)); err != nil {
+		errx.Respond(c, err, "操作失败")
+		return
+	}
 	response.OkWithMessage("删除成功", c)
 }
 
@@ -108,8 +106,11 @@ func (a *alertApi) DeleteRule(c *gin.Context) {
 // @Success 200 {object} response.Response{data=[]model.MonitorAlertRule} "获取成功"
 // @Router /monitor/alert/rule/list [get]
 func (a *alertApi) ListRules(c *gin.Context) {
-	var list []model.MonitorAlertRule
-	global.GVA_DB.Order("id DESC").Limit(500).Find(&list)
+	list, err := service.Service.Monitor.ListAlertRules()
+	if err != nil {
+		errx.Respond(c, err, "操作失败")
+		return
+	}
 	// webhook 查询串含钉钉 access_token：非超管截掉，防拿到即可伪造群推送
 	if utils.GetUserAuthorityId(c) != 888 {
 		for i := range list {
@@ -176,17 +177,11 @@ func (a *alertApi) ListEvents(c *gin.Context) {
 		response.FailWithMessage(err.Error(), c)
 		return
 	}
-	db := global.GVA_DB.Model(&model.MonitorAlertEvent{})
-	if start != nil {
-		db = db.Where("fired_at >= ?", *start)
+	list, total, err := service.Service.Monitor.PageAlertEvents(start, end, req.Paginate())
+	if err != nil {
+		errx.Respond(c, err, "操作失败")
+		return
 	}
-	if end != nil {
-		db = db.Where("fired_at <= ?", *end)
-	}
-	var total int64
-	db.Count(&total)
-	var list []model.MonitorAlertEvent
-	db.Scopes(req.Paginate()).Order("id DESC").Find(&list)
 	response.OkWithDetailed(response.PageResult{
 		List: list, Total: total, Page: req.Page, PageSize: req.PageSize,
 	}, "获取成功", c)
@@ -207,16 +202,9 @@ func (a *alertApi) ExportEvents(c *gin.Context) {
 		response.FailWithMessage(err.Error(), c)
 		return
 	}
-	db := global.GVA_DB.Model(&model.MonitorAlertEvent{})
-	if start != nil {
-		db = db.Where("fired_at >= ?", *start)
-	}
-	if end != nil {
-		db = db.Where("fired_at <= ?", *end)
-	}
-	var list []model.MonitorAlertEvent
-	if err := db.Order("fired_at DESC").Limit(10000).Find(&list).Error; err != nil {
-		response.FailWithMessage(err.Error(), c)
+	list, err := service.Service.Monitor.ListAlertEventsForExport(start, end)
+	if err != nil {
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	c.Header("Content-Disposition",
@@ -277,5 +265,3 @@ func errInvalidRule(msg string) error { return &ruleErr{msg} }
 type ruleErr struct{ msg string }
 
 func (e *ruleErr) Error() string { return e.msg }
-
-var _ = service.Service // 引用保持（服务在 alert_engine 中直接经 global.DB 工作）

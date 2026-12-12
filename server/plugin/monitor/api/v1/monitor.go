@@ -12,6 +12,7 @@ import (
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/model"
 	"github.com/hequan2017/new-ops/server/plugin/monitor/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -42,7 +43,7 @@ func (a *monitorApi) GetMetrics(c *gin.Context) {
 	}
 	ok, err := new(assetSvc.AssetHostService).CheckHostInScope(uint(assetID), scope)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	if !ok {
@@ -71,7 +72,7 @@ func (a *monitorApi) GetMetrics(c *gin.Context) {
 	}
 	list, err := service.Service.Monitor.GetMetrics(uint(assetID), names, time.Now().Add(-time.Duration(hours)*time.Hour))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
