@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/job/model"
 	"gorm.io/gorm"
+
+	"github.com/hequan2017/new-ops/server/plugin/job/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 脚本库/变量组错误码（批量执行见 errors.go 1211-1214）
@@ -24,7 +25,7 @@ const (
 )
 
 // ScriptService 脚本库服务
-type ScriptService struct{}
+type ScriptService struct{ serviceBase }
 
 // validateScript 脚本校验（纯逻辑）
 func validateScript(sc *model.JobScript) error {
@@ -42,17 +43,23 @@ func (s *ScriptService) CreateScript(sc *model.JobScript, operator string) error
 	if err := validateScript(sc); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.JobScript{}).Where("name = ?", sc.Name).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountScriptByName(db, sc.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeJobStore, "查询重名脚本失败", err)
+	}
 	if count > 0 {
 		return newJobErr(ErrCodeScriptDuplicate, fmt.Sprintf("脚本已存在: %s", sc.Name))
 	}
 	sc.Version = 1
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(sc).Error; err != nil {
-			return err
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateScript(tx, sc); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "创建脚本失败", err)
 		}
-		return tx.Create(&model.JobScriptVersion{ScriptID: sc.ID, Version: 1, Content: sc.Content, Operator: operator}).Error
+		if err := s.repo.CreateScriptVersion(tx, &model.JobScriptVersion{ScriptID: sc.ID, Version: 1, Content: sc.Content, Operator: operator}); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "归档脚本初始版本失败", err)
+		}
+		return nil
 	})
 }
 
@@ -64,49 +71,52 @@ func (s *ScriptService) UpdateScript(sc *model.JobScript, operator string) error
 	if !model.ValidScriptLangs()[sc.Language] {
 		return newJobErr(ErrCodeScriptLangInvalid, fmt.Sprintf("非法的脚本语言: %s", sc.Language))
 	}
-	var exist model.JobScript
-	if err := global.GVA_DB.First(&exist, sc.ID).Error; err != nil {
+	db := s.dbh()
+	exist, err := s.repo.FindScript(db, sc.ID)
+	if err != nil {
 		return newJobErr(ErrCodeScriptNotFound, "脚本不存在")
 	}
-	var count int64
-	global.GVA_DB.Model(&model.JobScript{}).Where("name = ? AND id <> ?", sc.Name, sc.ID).Count(&count)
+	count, err := s.repo.CountScriptByNameNotID(db, sc.Name, sc.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeJobStore, "查询重名脚本失败", err)
+	}
 	if count > 0 {
 		return newJobErr(ErrCodeScriptDuplicate, fmt.Sprintf("脚本已存在: %s", sc.Name))
 	}
 	newVersion := exist.Version + 1
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.JobScript{}).Where("id = ?", sc.ID).Updates(map[string]any{
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.UpdateScriptColumns(tx, sc.ID, map[string]any{
 			"name": sc.Name, "language": sc.Language, "content": sc.Content,
 			"version": newVersion, "notes": sc.Notes,
-		}).Error; err != nil {
-			return err
+		}); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "更新脚本失败", err)
 		}
-		return tx.Create(&model.JobScriptVersion{ScriptID: sc.ID, Version: newVersion, Content: sc.Content, Operator: operator}).Error
+		if err := s.repo.CreateScriptVersion(tx, &model.JobScriptVersion{ScriptID: sc.ID, Version: newVersion, Content: sc.Content, Operator: operator}); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "归档脚本版本失败", err)
+		}
+		return nil
 	})
 }
 
 // DeleteScript 删除脚本（联动清版本表）
 func (s *ScriptService) DeleteScript(id uint) error {
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("script_id = ?", id).Delete(&model.JobScriptVersion{}).Error; err != nil {
-			return err
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteScriptVersions(tx, id); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "清理脚本历史版本失败", err)
 		}
-		return tx.Delete(&model.JobScript{}, id).Error
+		if err := s.repo.DeleteScript(tx, id); err != nil {
+			return errx.Wrap(ErrCodeJobStore, "删除脚本失败", err)
+		}
+		return nil
 	})
 }
 
 // GetScriptList 脚本列表（keyword 过滤，含 content 供执行页填充；附带批次引用计数）
 func (s *ScriptService) GetScriptList(keyword, language string) (list []*model.JobScript, err error) {
-	db := global.GVA_DB.Model(&model.JobScript{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR notes LIKE ?", kw, kw)
-	}
-	if language != "" {
-		db = db.Where("language = ?", language)
-	}
-	if err = db.Order("id DESC").Find(&list).Error; err != nil {
-		return list, err
+	db := s.dbh()
+	list, err = s.repo.JobScriptList(db, keyword, language)
+	if err != nil {
+		return list, errx.Wrap(ErrCodeJobStore, "查询脚本列表失败", err)
 	}
 	// 引用计数：一次 GROUP BY 聚合（批次创建时记录 script_id）；聚合失败不阻塞列表，计数显示 0
 	if len(list) > 0 {
@@ -114,20 +124,7 @@ func (s *ScriptService) GetScriptList(keyword, language string) (list []*model.J
 		for _, sc := range list {
 			ids = append(ids, sc.ID)
 		}
-		type cnt struct {
-			ScriptID uint
-			C        int64
-		}
-		var counts []cnt
-		if err := global.GVA_DB.Model(&model.JobExecRecord{}).
-			Select("script_id, COUNT(*) AS c").
-			Where("script_id IN ?", ids).
-			Group("script_id").
-			Scan(&counts).Error; err == nil {
-			m := make(map[uint]int64, len(counts))
-			for _, c := range counts {
-				m[c.ScriptID] = c.C
-			}
+		if m, err := s.repo.JobScriptUseCounts(db, ids); err == nil {
 			for _, sc := range list {
 				sc.UseCount = int(m[sc.ID])
 			}
@@ -138,12 +135,15 @@ func (s *ScriptService) GetScriptList(keyword, language string) (list []*model.J
 
 // GetScriptVersions 脚本历史版本
 func (s *ScriptService) GetScriptVersions(scriptID uint) (list []*model.JobScriptVersion, err error) {
-	err = global.GVA_DB.Where("script_id = ?", scriptID).Order("version DESC").Limit(50).Find(&list).Error
-	return list, err
+	list, err = s.repo.JobScriptVersionList(s.dbh(), scriptID)
+	if err != nil {
+		return list, errx.Wrap(ErrCodeJobStore, "查询脚本版本失败", err)
+	}
+	return list, nil
 }
 
 // VariableGroupService 变量组服务
-type VariableGroupService struct{}
+type VariableGroupService struct{ serviceBase }
 
 // validateVariableGroup 变量组校验（纯逻辑：名称必填、variables 为合法 JSON 数组）
 func validateVariableGroup(vg *model.JobVariableGroup) error {
@@ -164,25 +164,34 @@ func (s *VariableGroupService) CreateVariableGroup(vg *model.JobVariableGroup) e
 	if err := validateVariableGroup(vg); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.JobVariableGroup{}).Where("name = ?", vg.Name).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountVarGroupByName(db, vg.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeJobStore, "查询重名变量组失败", err)
+	}
 	if count > 0 {
 		return newJobErr(ErrCodeVarGroupDuplicate, fmt.Sprintf("变量组已存在: %s", vg.Name))
 	}
-	return global.GVA_DB.Create(vg).Error
+	if err := s.repo.CreateVarGroup(db, vg); err != nil {
+		return errx.Wrap(ErrCodeJobStore, "创建变量组失败", err)
+	}
+	return nil
 }
 
 // DeleteVariableGroup 删除变量组（已被执行批次引用时拒绝，防误删破坏历史批次口径追溯）
 func (s *VariableGroupService) DeleteVariableGroup(id uint) error {
-	var used int64
-	if err := global.GVA_DB.Model(&model.JobExecRecord{}).
-		Where("variable_group_id = ?", id).Limit(1).Count(&used).Error; err != nil {
-		return err
+	db := s.dbh()
+	used, err := s.repo.CountJobRecordByVarGroup(db, id)
+	if err != nil {
+		return errx.Wrap(ErrCodeJobStore, "查询变量组引用失败", err)
 	}
 	if used > 0 {
 		return newJobErr(ErrCodeVarGroupInUse, "该变量组已被执行批次引用，不能删除")
 	}
-	return global.GVA_DB.Delete(&model.JobVariableGroup{}, id).Error
+	if err := s.repo.DeleteVarGroup(db, id); err != nil {
+		return errx.Wrap(ErrCodeJobStore, "删除变量组失败", err)
+	}
+	return nil
 }
 
 // UpdateVariableGroup 更新变量组
@@ -196,25 +205,29 @@ func (s *VariableGroupService) UpdateVariableGroup(vg *model.JobVariableGroup) e
 			return newJobErr(ErrCodeVariablesInvalid, "变量 JSON 格式不合法")
 		}
 	}
-	var count int64
-	global.GVA_DB.Model(&model.JobVariableGroup{}).Where("name = ? AND id <> ?", vg.Name, vg.ID).Count(&count)
+	db := s.dbh()
+	count, err := s.repo.CountVarGroupByNameNotID(db, vg.Name, vg.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeJobStore, "查询重名变量组失败", err)
+	}
 	if count > 0 {
 		return newJobErr(ErrCodeVarGroupDuplicate, fmt.Sprintf("变量组已存在: %s", vg.Name))
 	}
-	return global.GVA_DB.Model(&model.JobVariableGroup{}).Where("id = ?", vg.ID).Omit("ID").Updates(map[string]any{
+	if err := s.repo.UpdateVarGroupColumns(db, vg.ID, map[string]any{
 		"name": vg.Name, "variables": vg.Variables, "asset_group_id": vg.AssetGroupID, "notes": vg.Notes,
-	}).Error
+	}); err != nil {
+		return errx.Wrap(ErrCodeJobStore, "更新变量组失败", err)
+	}
+	return nil
 }
 
 // GetVariableGroupList 变量组全量列表
 func (s *VariableGroupService) GetVariableGroupList(keyword string) (list []*model.JobVariableGroup, err error) {
-	db := global.GVA_DB.Model(&model.JobVariableGroup{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR notes LIKE ?", kw, kw)
+	list, err = s.repo.JobVarGroupList(s.dbh(), keyword)
+	if err != nil {
+		return list, errx.Wrap(ErrCodeJobStore, "查询变量组列表失败", err)
 	}
-	err = db.Order("id DESC").Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // RenderTemplate 变量渲染：把 content 中 {{key}} 占位替换为变量组对应值（纯逻辑，可单测）

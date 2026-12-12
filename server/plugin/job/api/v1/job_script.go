@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/job/model"
 	"github.com/hequan2017/new-ops/server/plugin/job/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -33,7 +34,7 @@ func (j *jobScript) CreateScript(c *gin.Context) {
 		return
 	}
 	if err := scriptSvc.CreateScript(&sc, utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -55,7 +56,7 @@ func (j *jobScript) UpdateScript(c *gin.Context) {
 		return
 	}
 	if err := scriptSvc.UpdateScript(&sc, utils.GetUserName(c)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -76,7 +77,7 @@ func (j *jobScript) DeleteScript(c *gin.Context) {
 		return
 	}
 	if err := scriptSvc.DeleteScript(id); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -100,7 +101,7 @@ func (j *jobScript) DeleteScript(c *gin.Context) {
 func (j *jobScript) GetScriptList(c *gin.Context) {
 	list, err := scriptSvc.GetScriptList(c.Query("keyword"), c.Query("language"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -122,7 +123,7 @@ func (j *jobScript) GetScriptVersions(c *gin.Context) {
 	}
 	list, err := scriptSvc.GetScriptVersions(id)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -146,7 +147,7 @@ func (j *jobScript) CreateVariableGroup(c *gin.Context) {
 		return
 	}
 	if err := varGroupSvc.CreateVariableGroup(&vg); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -168,7 +169,7 @@ func (j *jobScript) UpdateVariableGroup(c *gin.Context) {
 		return
 	}
 	if err := varGroupSvc.UpdateVariableGroup(&vg); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -189,7 +190,7 @@ func (j *jobScript) DeleteVariableGroup(c *gin.Context) {
 		return
 	}
 	if err := varGroupSvc.DeleteVariableGroup(id); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -206,7 +207,7 @@ func (j *jobScript) DeleteVariableGroup(c *gin.Context) {
 func (j *jobScript) GetVariableGroupList(c *gin.Context) {
 	list, err := varGroupSvc.GetVariableGroupList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

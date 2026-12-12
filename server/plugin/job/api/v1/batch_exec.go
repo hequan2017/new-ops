@@ -10,6 +10,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	jobRequest "github.com/hequan2017/new-ops/server/plugin/job/model/request"
 	"github.com/hequan2017/new-ops/server/plugin/job/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -32,7 +33,7 @@ func (b *batchExec) CreateBatchExec(c *gin.Context) {
 	}
 	record, err := service.JobService.CreateBatchExec(req, utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888, utils.GetUserName(c))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(record, "批次已创建，正在后台执行", c)
@@ -53,7 +54,7 @@ func (b *batchExec) CancelBatchExec(c *gin.Context) {
 		return
 	}
 	if err := service.JobService.CancelBatchExec(id); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("已发送取消信号", c)
@@ -77,7 +78,7 @@ func (b *batchExec) GetBatchList(c *gin.Context) {
 	}
 	list, total, err := service.JobService.GetRecordList(info, utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888, c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(response.PageResult{
@@ -102,7 +103,7 @@ func (b *batchExec) GetBatchDetail(c *gin.Context) {
 	}
 	record, results, err := service.JobService.GetRecordDetail(id, utils.GetUserID(c), utils.GetUserAuthorityId(c) == 888, c.Query("resultStatus"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"record": record, "results": results}, "获取成功", c)

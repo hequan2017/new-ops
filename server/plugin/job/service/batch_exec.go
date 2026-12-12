@@ -19,12 +19,13 @@ import (
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
 	"github.com/hequan2017/new-ops/server/plugin/job/model"
 	jobRequest "github.com/hequan2017/new-ops/server/plugin/job/model/request"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // JobService 批量作业服务
 var JobService = new(jobService)
 
-type jobService struct{}
+type jobService struct{ serviceBase }
 
 // cancelRegistry 进行中批次的取消函数注册表（进程内存；重启后遗留"执行中"批次视为孤儿，由人工重跑）
 var cancelRegistry sync.Map // recordID(uint) -> context.CancelFunc
@@ -44,8 +45,8 @@ func (s *jobService) CreateBatchExec(req jobRequest.BatchExecReq, userID uint, i
 	command := req.Command
 	var scriptID *uint
 	if req.ScriptID != nil && *req.ScriptID != 0 {
-		var sc model.JobScript
-		if err := global.GVA_DB.First(&sc, *req.ScriptID).Error; err != nil {
+		sc, err := s.repo.FindScript(s.dbh(), *req.ScriptID)
+		if err != nil {
 			return nil, newJobErr(ErrCodeParamInvalid, fmt.Sprintf("脚本不存在(id=%d)", *req.ScriptID))
 		}
 		command = sc.Content
@@ -55,8 +56,8 @@ func (s *jobService) CreateBatchExec(req jobRequest.BatchExecReq, userID uint, i
 		return nil, newJobErr(ErrCodeParamInvalid, "命令（或脚本）与目标主机不能为空")
 	}
 	if req.VariableGroupID != nil && *req.VariableGroupID != 0 {
-		var vg model.JobVariableGroup
-		if err := global.GVA_DB.First(&vg, *req.VariableGroupID).Error; err != nil {
+		vg, err := s.repo.FindVarGroup(s.dbh(), *req.VariableGroupID)
+		if err != nil {
 			return nil, newJobErr(ErrCodeParamInvalid, fmt.Sprintf("变量组不存在(id=%d)", *req.VariableGroupID))
 		}
 		rendered, rerr := RenderTemplate(command, vg.Variables)
@@ -117,9 +118,9 @@ func (s *jobService) CreateBatchExec(req jobRequest.BatchExecReq, userID uint, i
 	req.ExecBackend = backend
 
 	// 拉取主机快照（批量一次查询；软删除/不存在的主机直接报参数错）
-	var found []assetModel.AssetHost
-	if err := global.GVA_DB.Find(&found, hostIDs).Error; err != nil {
-		return nil, err
+	found, err := s.repo.FindAssetHosts(s.dbh(), hostIDs)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeJobStore, "查询主机快照失败", err)
 	}
 	snapshotByID := make(map[uint]*assetModel.AssetHost, len(found))
 	for i := range found {
@@ -148,8 +149,8 @@ func (s *jobService) CreateBatchExec(req jobRequest.BatchExecReq, userID uint, i
 		UserID:          userID,
 		StartedAt:       time.Now(),
 	}
-	if err := global.GVA_DB.Create(record).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateJobExecRecord(s.dbh(), record); err != nil {
+		return nil, errx.Wrap(ErrCodeJobStore, "创建批次失败", err)
 	}
 	go s.runBatch(record, hosts)
 	return record, nil
@@ -163,7 +164,8 @@ func (s *jobService) runBatch(record *model.JobExecRecord, hosts []*assetModel.A
 		if r := recover(); r != nil {
 			global.GVA_LOG.Error(fmt.Sprintf("job 批次 %d 执行 panic: %v\n%s", record.ID, r, debug.Stack()))
 			now := time.Now()
-			global.GVA_DB.Model(&model.JobExecRecord{}).Where("id = ?", record.ID).Updates(map[string]any{
+			// panic 收档写失败保持忽略（_）：兜底路径不再二次报错，避免掩盖原始 panic
+			_ = s.repo.UpdateJobExecRecordColumns(s.dbh(), record.ID, map[string]any{
 				"status": model.ExecStatusFinished, "success": 0, "failed": record.Total, "finished_at": &now,
 			})
 		}
@@ -180,8 +182,8 @@ func (s *jobService) runBatch(record *model.JobExecRecord, hosts []*assetModel.A
 	var vgIndex map[uint]model.JobVariableGroup
 	groupsByHost := map[uint][]uint{}
 	if autoInject {
-		var vgs []model.JobVariableGroup
-		if err := global.GVA_DB.Find(&vgs).Error; err == nil {
+		vgs, err := s.repo.FindVarGroupAll(s.dbh())
+		if err == nil {
 			vgIndex = variableGroupsByAssetGroupID(vgs)
 		}
 		// 批量预载主机→资产组映射（一次查询，替代逐主机 Pluck 的 N+1）
@@ -189,12 +191,8 @@ func (s *jobService) runBatch(record *model.JobExecRecord, hosts []*assetModel.A
 		for _, h := range hosts {
 			hostIDList = append(hostIDList, h.ID)
 		}
-		var rows []struct {
-			HostID  uint
-			GroupID uint
-		}
-		global.GVA_DB.Table("asset_group_hosts").Where("host_id IN ?", hostIDList).
-			Order("group_id ASC").Select("host_id, group_id").Find(&rows)
+		// 预载失败保持忽略（_）：仅跳过本批次自动变量注入渲染，批次照常执行
+		rows, _ := s.repo.FindAssetGroupHostRows(s.dbh(), hostIDList)
 		for _, r := range rows {
 			groupsByHost[r.HostID] = append(groupsByHost[r.HostID], r.GroupID)
 		}
@@ -245,7 +243,8 @@ func (s *jobService) runBatch(record *model.JobExecRecord, hosts []*assetModel.A
 		if r.Err != nil {
 			row.Error = truncateRunes(r.Err.Error(), 4096)
 		}
-		if err := global.GVA_DB.Create(row).Error; err != nil {
+		// 单主机结果写失败保持「记日志继续」：不中断批次，其余主机结果与汇总照常落库
+		if err := s.repo.CreateJobExecResult(s.dbh(), row); err != nil {
 			global.GVA_LOG.Error(fmt.Sprintf("job 批次 %d 主机 %d 结果落库失败: %v", record.ID, r.HostID, err))
 		}
 	}
@@ -255,9 +254,10 @@ func (s *jobService) runBatch(record *model.JobExecRecord, hosts []*assetModel.A
 	if canceled {
 		status = model.ExecStatusCanceled
 	}
-	if err := global.GVA_DB.Model(&model.JobExecRecord{}).Where("id = ?", record.ID).Updates(map[string]any{
+	// 汇总写失败保持「记日志继续」：批次已跑完，仅状态/计数缺失，不回滚已落库结果行
+	if err := s.repo.UpdateJobExecRecordColumns(s.dbh(), record.ID, map[string]any{
 		"status": status, "success": success, "failed": failed, "finished_at": &now,
-	}).Error; err != nil {
+	}); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("job 批次 %d 汇总更新失败: %v", record.ID, err))
 	}
 }
@@ -428,18 +428,11 @@ func (s *jobService) CancelBatchExec(recordID uint) error {
 
 // GetRecordList 批次分页列表（operator 过滤：普通用户仅见自己的批次，888 全量）
 func (s *jobService) GetRecordList(info request.PageInfo, userID uint, isSuperAdmin bool, status string) (list []*model.JobExecRecord, total int64, err error) {
-	db := global.GVA_DB.Model(&model.JobExecRecord{})
-	if !isSuperAdmin {
-		db = db.Where("user_id = ?", userID)
+	list, total, err = s.repo.JobExecRecordPage(s.dbh(), info, userID, isSuperAdmin, status)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeJobStore, "查询批次列表失败", err)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	if err = db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err = db.Scopes(info.Paginate()).Order("id DESC").Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // validResultStatuses 每主机结果状态过滤的合法取值（与 model 状态常量同源）
@@ -457,25 +450,21 @@ func validResultStatus(s string) bool {
 // GetRecordDetail 批次详情 + 每主机结果（发起人本人或 888 可见）
 // resultStatus 非空时按状态过滤结果行（成功/失败/超时/取消/跳过），非法值报错
 func (s *jobService) GetRecordDetail(recordID uint, userID uint, isSuperAdmin bool, resultStatus string) (*model.JobExecRecord, []*model.JobExecResult, error) {
-	var record model.JobExecRecord
-	if err := global.GVA_DB.First(&record, recordID).Error; err != nil {
-		return nil, nil, err
+	record, err := s.repo.FindJobExecRecord(s.dbh(), recordID)
+	if err != nil {
+		return nil, nil, errx.Wrap(ErrCodeJobStore, "查询批次失败", err)
 	}
 	if !isSuperAdmin && record.UserID != userID {
 		return nil, nil, newJobErr(ErrCodeHostNotAuthorized, "只能查看自己发起的批次")
 	}
-	db := global.GVA_DB.Where("record_id = ?", recordID)
-	if resultStatus != "" {
-		if !validResultStatus(resultStatus) {
-			return nil, nil, newJobErr(ErrCodeHostNotAuthorized, "非法的结果状态，可选：成功/失败/超时/取消/跳过")
-		}
-		db = db.Where("status = ?", resultStatus)
+	if resultStatus != "" && !validResultStatus(resultStatus) {
+		return nil, nil, newJobErr(ErrCodeHostNotAuthorized, "非法的结果状态，可选：成功/失败/超时/取消/跳过")
 	}
-	var results []*model.JobExecResult
-	if err := db.Order("id ASC").Limit(1000).Find(&results).Error; err != nil {
-		return nil, nil, err
+	results, err := s.repo.JobExecResultList(s.dbh(), recordID, resultStatus)
+	if err != nil {
+		return nil, nil, errx.Wrap(ErrCodeJobStore, "查询批次结果失败", err)
 	}
-	return &record, results, nil
+	return record, results, nil
 }
 
 // resultStatus 池结果 → 结果状态
