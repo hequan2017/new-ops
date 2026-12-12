@@ -9,8 +9,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/oplib/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/text"
 )
 
 // 错误码（oplib 段续用）
@@ -33,22 +34,22 @@ type PipeDef struct {
 func ParsePipelineDef(raw string) (*PipeDef, []string, error) {
 	var def PipeDef
 	if err := json.Unmarshal([]byte(raw), &def); err != nil {
-		return nil, nil, fmt.Errorf("[%d]管道定义解析失败: %w", ErrCodePipe, err)
+		return nil, nil, errx.Wrap(ErrCodePipe, "管道定义解析失败", err)
 	}
 	if len(def.Nodes) == 0 {
-		return nil, nil, fmt.Errorf("[%d]管道至少一个节点", ErrCodePipe)
+		return nil, nil, errx.New(ErrCodePipe, "管道至少一个节点")
 	}
 	idx := make(map[string]int, len(def.Nodes))
 	for i := range def.Nodes {
 		n := &def.Nodes[i]
 		if n.ID == "" {
-			return nil, nil, fmt.Errorf("[%d]节点 ID 为空", ErrCodePipe)
+			return nil, nil, errx.New(ErrCodePipe, "节点 ID 为空")
 		}
 		if _, dup := idx[n.ID]; dup {
-			return nil, nil, fmt.Errorf("[%d]节点 ID 重复: %s", ErrCodePipe, n.ID)
+			return nil, nil, errx.New(ErrCodePipe, "节点 ID 重复: "+n.ID)
 		}
 		if strings.TrimSpace(n.Operator) == "" {
-			return nil, nil, fmt.Errorf("[%d]节点 %s 缺算子名", ErrCodePipe, n.ID)
+			return nil, nil, errx.New(ErrCodePipe, "节点 "+n.ID+" 缺算子名")
 		}
 		idx[n.ID] = i
 	}
@@ -57,13 +58,13 @@ func ParsePipelineDef(raw string) (*PipeDef, []string, error) {
 	for _, e := range def.Edges {
 		from, to := e[0], e[1]
 		if _, ok := idx[from]; !ok {
-			return nil, nil, fmt.Errorf("[%d]边引用不存在节点: %s", ErrCodePipe, from)
+			return nil, nil, errx.New(ErrCodePipe, "边引用不存在节点: "+from)
 		}
 		if _, ok := idx[to]; !ok {
-			return nil, nil, fmt.Errorf("[%d]边引用不存在节点: %s", ErrCodePipe, to)
+			return nil, nil, errx.New(ErrCodePipe, "边引用不存在节点: "+to)
 		}
 		if _, dup := parentOf[to]; dup {
-			return nil, nil, fmt.Errorf("[%d]节点 %s 存在多个父节点（简化约束：至多一父）", ErrCodePipe, to)
+			return nil, nil, errx.New(ErrCodePipe, "节点 "+to+" 存在多个父节点（简化约束：至多一父）")
 		}
 		parentOf[to] = from
 		indegree[to]++
@@ -90,7 +91,7 @@ func ParsePipelineDef(raw string) (*PipeDef, []string, error) {
 		}
 	}
 	if len(order) != len(def.Nodes) {
-		return nil, nil, fmt.Errorf("[%d]管道存在环", ErrCodePipe)
+		return nil, nil, errx.New(ErrCodePipe, "管道存在环")
 	}
 	return &def, order, nil
 }
@@ -153,7 +154,7 @@ func RunPipelineDef(def *PipeDef, order []string, executor pipeExecutor, input s
 		if err != nil {
 			res.Status = "failed"
 			res.Steps = append(res.Steps, PipeStepTrace{NodeId: nodeId, In: string(b), Out: err.Error()})
-			return res, fmt.Errorf("[%d]节点 %s 执行失败: %w", ErrCodePipe, nodeId, err)
+			return res, errx.Wrap(ErrCodePipe, "节点 "+nodeId+" 执行失败", err)
 		}
 		outStr := fmt.Sprintf("%v", out)
 		nodeOut[nodeId] = outStr
@@ -165,55 +166,57 @@ func RunPipelineDef(def *PipeDef, order []string, executor pipeExecutor, input s
 
 // GetPipelines 管道列表
 func (s *OplibService) GetPipelines() ([]model.OplibPipeline, error) {
-	var list []model.OplibPipeline
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.PipelineList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeOpStore, "查询管道列表失败", err)
+	}
+	return list, nil
 }
 
 // SavePipeline 保存管道（定义即解析校验）
 func (s *OplibService) SavePipeline(in *model.OplibPipeline) (*model.OplibPipeline, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" {
-		return nil, fmt.Errorf("[%d]管道名必填", ErrCodePipe)
+		return nil, errx.New(ErrCodePipe, "管道名必填")
 	}
 	if _, _, err := ParsePipelineDef(in.DefJSON); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.OplibPipeline{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	db := s.dbh()
+	count, err := s.repo.PipelineCountByNameExcept(db, in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeOpStore, "查询管道失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]管道名已存在", ErrCodePipe)
+		return nil, errx.New(ErrCodePipe, "管道名已存在")
 	}
 	if in.ID > 0 {
-		var p model.OplibPipeline
-		if err := global.GVA_DB.First(&p, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]管道不存在", ErrCodePipe)
-		}
-		err := global.GVA_DB.Model(&p).Updates(map[string]any{
-			"name": in.Name, "desc": in.Desc, "def_json": in.DefJSON, "status": in.Status,
-		}).Error
+		p, err := s.repo.FindPipeline(db, in.ID)
 		if err != nil {
-			return nil, err
+			return nil, errx.New(ErrCodePipe, "管道不存在")
 		}
-		return &p, nil
+		err = s.repo.UpdatePipelineColumns(db, in.ID, map[string]any{
+			"name": in.Name, "desc": in.Desc, "def_json": in.DefJSON, "status": in.Status,
+		})
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeOpStore, "更新管道失败", err)
+		}
+		return p, nil
 	}
 	if in.Status == "" {
 		in.Status = "draft"
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreatePipeline(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeOpStore, "创建管道失败", err)
 	}
 	return in, nil
 }
 
 // RunPipeline 执行管道（节点走 schema 校验+内置执行，整体留痕）
 func (s *OplibService) RunPipeline(pipelineId uint, input string) (*PipeResult, error) {
-	var p model.OplibPipeline
-	if err := global.GVA_DB.First(&p, pipelineId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]管道不存在", ErrCodePipe)
+	db := s.dbh()
+	p, err := s.repo.FindPipeline(db, pipelineId)
+	if err != nil {
+		return nil, errx.New(ErrCodePipe, "管道不存在")
 	}
 	def, order, err := ParsePipelineDef(p.DefJSON)
 	if err != nil {
@@ -224,15 +227,17 @@ func (s *OplibService) RunPipeline(pipelineId uint, input string) (*PipeResult, 
 	executor := func(operator, argsJSON string) (any, error) {
 		op, ok := opCache[operator]
 		if !ok {
-			if err := global.GVA_DB.Where("name = ?", operator).First(&op).Error; err != nil {
-				return nil, fmt.Errorf("算子 %s 不存在", operator)
+			found, ferr := s.repo.FindOperatorByName(db, operator)
+			if ferr != nil {
+				return nil, errx.New(ErrCodeOpNotFound, "算子 "+operator+" 不存在")
 			}
+			op = *found
 			opCache[operator] = op
 		}
 		args := map[string]any{}
 		if strings.TrimSpace(argsJSON) != "" {
 			if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-				return nil, fmt.Errorf("节点参数非法: %w", err)
+				return nil, errx.Wrap(ErrCodeOpArgs, "节点参数非法", err)
 			}
 		}
 		if err := ValidateArgsAgainstSchema(op.InputSchema, args); err != nil {
@@ -241,31 +246,32 @@ func (s *OplibService) RunPipeline(pipelineId uint, input string) (*PipeResult, 
 		return runBuiltin(op.Name, argsJSON)
 	}
 	result, err := RunPipelineDef(def, order, executor, input)
-	// 整体留痕（成败均记）
+	// 整体留痕（成败均记；留痕为旁路，落库失败不改变执行结果——与原口径一致）
 	b, _ := json.Marshal(result)
-	global.GVA_DB.Create(&model.OplibRunLog{
+	_ = s.repo.CreateRunLog(db, &model.OplibRunLog{
 		OperatorId: 0, Name: "pipeline:" + p.Name, ArgsJSON: input,
 		ResultJSON: string(b), Ok: err == nil,
-		LatencyMs: 0, ErrMsg: errSummaryLocal(err),
+		LatencyMs: 0, ErrMsg: errSummary(err),
 	})
 	return result, err
 }
 
 // DeletePipeline 删除管道
 func (s *OplibService) DeletePipeline(id uint) error {
-	res := global.GVA_DB.Delete(&model.OplibPipeline{}, id)
-	if res.Error != nil {
-		return res.Error
+	affected, err := s.repo.DeletePipeline(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeOpStore, "删除管道失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]管道不存在", ErrCodePipe)
+	if affected == 0 {
+		return errx.New(ErrCodePipe, "管道不存在")
 	}
 	return nil
 }
 
-func errSummaryLocal(err error) string {
+// errSummary 错误摘要（64 rune 截断）
+func errSummary(err error) string {
 	if err == nil {
 		return ""
 	}
-	return truncateSample(err.Error())
+	return text.Truncate(err.Error(), 64)
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/oplib/model"
 	"github.com/hequan2017/new-ops/server/plugin/oplib/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var Api = new(oplibApi)
@@ -27,7 +28,7 @@ type oplibApi struct{}
 func (a *oplibApi) GetOperators(c *gin.Context) {
 	list, err := service.OplibApp.GetOperators(c.Query("category"), c.Query("implType"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -49,7 +50,7 @@ func (a *oplibApi) SaveOperator(c *gin.Context) {
 	}
 	op, err := service.OplibApp.SaveOperator(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(op, "保存成功", c)
@@ -69,7 +70,7 @@ func (a *oplibApi) DeleteOperator(c *gin.Context) {
 		return
 	}
 	if err := service.OplibApp.DeleteOperator(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -91,7 +92,7 @@ func (a *oplibApi) RunOperator(c *gin.Context) {
 	}
 	runLog, err := service.OplibApp.ExecuteOperator(in.ID, in.Args)
 	if err != nil && runLog == nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "执行失败")
 		return
 	}
 	response.OkWithDetailed(runLog, "执行完成", c)
@@ -112,7 +113,7 @@ func (a *oplibApi) GetRunLogs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.OplibApp.GetRunLogs(uint(operatorId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -127,7 +128,7 @@ func (a *oplibApi) GetRunLogs(c *gin.Context) {
 func (a *oplibApi) GetPipelines(c *gin.Context) {
 	list, err := service.OplibApp.GetPipelines()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -149,7 +150,7 @@ func (a *oplibApi) SavePipeline(c *gin.Context) {
 	}
 	p, err := service.OplibApp.SavePipeline(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(p, "保存成功", c)
@@ -171,7 +172,7 @@ func (a *oplibApi) RunPipeline(c *gin.Context) {
 	}
 	res, err := service.OplibApp.RunPipeline(in.ID, in.Input)
 	if err != nil && res == nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "执行失败")
 		return
 	}
 	response.OkWithDetailed(res, "执行完成", c)
@@ -191,7 +192,7 @@ func (a *oplibApi) DeletePipeline(c *gin.Context) {
 		return
 	}
 	if err := service.OplibApp.DeletePipeline(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

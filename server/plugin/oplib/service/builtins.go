@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // BuiltinFunc 内置算子执行签名
@@ -186,11 +188,11 @@ func opCountStats(args map[string]any) (any, error) {
 func opJSON2CSV(args map[string]any) (any, error) {
 	raw, err := json.Marshal(args["data"])
 	if err != nil {
-		return nil, fmt.Errorf("[2305]data 序列化失败: %w", err)
+		return nil, errx.Wrap(ErrCodeOpData, "data 序列化失败", err)
 	}
 	var rows []map[string]any
 	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) == 0 {
-		return nil, fmt.Errorf("[2305]data 须为非空对象数组")
+		return nil, errx.New(ErrCodeOpData, "data 须为非空对象数组")
 	}
 	// 表头取首行键序（稳定性优于并集）
 	keys := make([]string, 0, len(rows[0]))
@@ -217,7 +219,7 @@ func opCSV2JSON(args map[string]any) (any, error) {
 	r := csv.NewReader(strings.NewReader(argString(args, "text")))
 	rows, err := r.ReadAll()
 	if err != nil || len(rows) < 1 {
-		return nil, fmt.Errorf("[2305]CSV 解析失败或为空")
+		return nil, errx.New(ErrCodeOpData, "CSV 解析失败或为空")
 	}
 	header := rows[0]
 	out := make([]map[string]string, 0, len(rows)-1)
@@ -238,11 +240,11 @@ func opRegexExtract(args map[string]any) (any, error) {
 	pattern := argString(args, "pattern")
 	text := argString(args, "text")
 	if pattern == "" {
-		return nil, fmt.Errorf("[2306]pattern 不能为空")
+		return nil, errx.New(ErrCodeOpRegex, "pattern 不能为空")
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("[2306]正则编译失败: %w", err)
+		return nil, errx.Wrap(ErrCodeOpRegex, "正则编译失败", err)
 	}
 	matches := re.FindAllString(text, 1000)
 	if matches == nil {
@@ -266,7 +268,7 @@ func opLowercase(args map[string]any) (any, error) {
 	case "title":
 		return strings.Title(strings.ToLower(text)), nil //nolint:staticcheck // 逐词首字母大写
 	default:
-		return nil, fmt.Errorf("[2307]mode 仅支持 lower/upper/title")
+		return nil, errx.New(ErrCodeOpCaseMode, "mode 仅支持 lower/upper/title")
 	}
 }
 

@@ -9,22 +9,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/oplib/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/text"
 )
 
 // 错误码（oplib 段续用）
 const (
-	ErrCodeOpArgs   = 2308
-	ErrCodeOpExec   = 2309
-	runLogMaxBytes  = 2 << 20
+	ErrCodeOpArgs  = 2308
+	ErrCodeOpExec  = 2309
+	runLogMaxBytes = 2 << 20
 )
 
 // fieldSchema 字段约束
 type fieldSchema struct {
-	Type     string   `json:"type"`   // string/number/bool
-	Required bool     `json:"required"`
-	Enum     []any    `json:"enum"`
+	Type     string `json:"type"`   // string/number/bool
+	Required bool   `json:"required"`
+	Enum     []any  `json:"enum"`
 }
 
 // ValidateArgsAgainstSchema 简化 schema 校验（纯函数，测试锚点）
@@ -34,28 +35,28 @@ func ValidateArgsAgainstSchema(schemaRaw string, args map[string]any) error {
 	}
 	var schema map[string]fieldSchema
 	if err := json.Unmarshal([]byte(schemaRaw), &schema); err != nil {
-		return fmt.Errorf("[%d]schema 解析失败: %w", ErrCodeOpSchema, err)
+		return errx.Wrap(ErrCodeOpSchema, "schema 解析失败", err)
 	}
 	for field, fs := range schema {
 		v, present := args[field]
 		if !present || v == nil {
 			if fs.Required {
-				return fmt.Errorf("[%d]缺少必填参数: %s", ErrCodeOpArgs, field)
+				return errx.New(ErrCodeOpArgs, "缺少必填参数: "+field)
 			}
 			continue
 		}
 		switch fs.Type {
 		case "string":
 			if _, ok := v.(string); !ok {
-				return fmt.Errorf("[%d]参数 %s 须为字符串", ErrCodeOpArgs, field)
+				return errx.New(ErrCodeOpArgs, "参数 "+field+" 须为字符串")
 			}
 		case "number":
 			if _, ok := v.(float64); !ok {
-				return fmt.Errorf("[%d]参数 %s 须为数字", ErrCodeOpArgs, field)
+				return errx.New(ErrCodeOpArgs, "参数 "+field+" 须为数字")
 			}
 		case "bool":
 			if _, ok := v.(bool); !ok {
-				return fmt.Errorf("[%d]参数 %s 须为布尔", ErrCodeOpArgs, field)
+				return errx.New(ErrCodeOpArgs, "参数 "+field+" 须为布尔")
 			}
 		}
 		if len(fs.Enum) > 0 {
@@ -67,7 +68,7 @@ func ValidateArgsAgainstSchema(schemaRaw string, args map[string]any) error {
 				}
 			}
 			if !ok {
-				return fmt.Errorf("[%d]参数 %s 不在枚举内", ErrCodeOpArgs, field)
+				return errx.New(ErrCodeOpArgs, "参数 "+field+" 不在枚举内")
 			}
 		}
 	}
@@ -78,12 +79,12 @@ func ValidateArgsAgainstSchema(schemaRaw string, args map[string]any) error {
 func runBuiltin(name, argsJSON string) (any, error) {
 	fn, ok := GetBuiltin(name)
 	if !ok {
-		return nil, fmt.Errorf("[%d]内置算子未注册: %s", ErrCodeOpExec, name)
+		return nil, errx.New(ErrCodeOpExec, "内置算子未注册: "+name)
 	}
 	args := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return nil, fmt.Errorf("[%d]参数须为 JSON 对象: %w", ErrCodeOpArgs, err)
+			return nil, errx.Wrap(ErrCodeOpArgs, "参数须为 JSON 对象", err)
 		}
 	}
 	return fn(args)
@@ -91,15 +92,16 @@ func runBuiltin(name, argsJSON string) (any, error) {
 
 // ExecuteOperator 执行算子（校验→执行→留痕，成败均落 OplibRunLog）
 func (s *OplibService) ExecuteOperator(operatorId uint, argsJSON string) (*model.OplibRunLog, error) {
-	var op model.OplibOperator
-	if err := global.GVA_DB.First(&op, operatorId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]算子不存在", ErrCodeOpNotFound)
+	db := s.dbh()
+	op, err := s.repo.FindOperator(db, operatorId)
+	if err != nil {
+		return nil, errx.New(ErrCodeOpNotFound, "算子不存在")
 	}
 	// 参数预解析供 schema 校验
 	args := map[string]any{}
 	if strings.TrimSpace(argsJSON) != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return nil, fmt.Errorf("[%d]参数须为 JSON 对象: %w", ErrCodeOpArgs, err)
+			return nil, errx.Wrap(ErrCodeOpArgs, "参数须为 JSON 对象", err)
 		}
 	}
 	if err := ValidateArgsAgainstSchema(op.InputSchema, args); err != nil {
@@ -118,21 +120,21 @@ func (s *OplibService) ExecuteOperator(operatorId uint, argsJSON string) (*model
 			log.ResultJSON = string(b)
 			log.Ok = true
 			log.LatencyMs = time.Since(started).Milliseconds()
-			if err := global.GVA_DB.Create(log).Error; err != nil {
-				return nil, err
+			if err := s.repo.CreateRunLog(db, log); err != nil {
+				return nil, errx.Wrap(ErrCodeOpStore, "执行留痕落库失败", err)
 			}
 			return log, nil
 		}
 		result, execErr = runBuiltin(op.Name, argsJSON)
 	case "script":
-		result, execErr = RunScriptOperator(&op, argsJSON)
+		result, execErr = RunScriptOperator(op, argsJSON)
 	default:
-		execErr = fmt.Errorf("[%d]未知实现类型: %s", ErrCodeOpExec, op.ImplType)
+		execErr = errx.New(ErrCodeOpExec, "未知实现类型: "+op.ImplType)
 	}
 	log.LatencyMs = time.Since(started).Milliseconds()
 	log.Ok = execErr == nil
 	if execErr != nil {
-		log.ErrMsg = truncateSample(execErr.Error())
+		log.ErrMsg = text.Truncate(execErr.Error(), 64)
 	} else {
 		b, _ := json.Marshal(result)
 		res := string(b)
@@ -141,8 +143,8 @@ func (s *OplibService) ExecuteOperator(operatorId uint, argsJSON string) (*model
 		}
 		log.ResultJSON = res
 	}
-	if err := global.GVA_DB.Create(log).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateRunLog(db, log); err != nil {
+		return nil, errx.Wrap(ErrCodeOpStore, "执行留痕落库失败", err)
 	}
 	if execErr != nil {
 		return log, execErr
@@ -152,21 +154,16 @@ func (s *OplibService) ExecuteOperator(operatorId uint, argsJSON string) (*model
 
 // GetRunLogs 执行留痕列表（算子过滤，倒序分页）
 func (s *OplibService) GetRunLogs(operatorId uint, page, pageSize int) ([]model.OplibRunLog, int64, error) {
+	// 分页口径冻结：page 下限 1、pageSize 钳位 [1,100] 缺省 20——归一后与 data.Page 语义等价
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.OplibRunLog{})
-	if operatorId > 0 {
-		db = db.Where("operator_id = ?", operatorId)
+	list, total, err := s.repo.RunLogList(s.dbh(), operatorId, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeOpStore, "查询执行留痕失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.OplibRunLog
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

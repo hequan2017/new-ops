@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/hequan2017/new-ops/server/plugin/oplib/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/text"
 )
 
 // 错误码（oplib 段续用）
@@ -37,26 +39,26 @@ func ValidScriptLang(lang string) bool {
 // RunScriptOperator 脚本算子执行（脚本文件 + 参数文件 → 临时目录 → 执行 → 清理）
 func RunScriptOperator(op *model.OplibOperator, argsJSON string) (any, error) {
 	if !ValidScriptLang(op.ScriptLang) {
-		return nil, fmt.Errorf("[%d]解释器仅支持 python3/node（当前 %s）", ErrCodeScriptLang, op.ScriptLang)
+		return nil, errx.New(ErrCodeScriptLang, "解释器仅支持 python3/node（当前 "+op.ScriptLang+"）")
 	}
 	if len(op.ScriptCode) > scriptMaxCode {
-		return nil, fmt.Errorf("[%d]脚本超过 64KB 上限", ErrCodeScriptLang)
+		return nil, errx.New(ErrCodeScriptLang, "脚本超过 64KB 上限")
 	}
 	if _, err := exec.LookPath(op.ScriptLang); err != nil {
-		return nil, fmt.Errorf("[%d]解释器不可用: %s", ErrCodeScriptExec, op.ScriptLang)
+		return nil, errx.New(ErrCodeScriptExec, "解释器不可用: "+op.ScriptLang)
 	}
 	dir, err := os.MkdirTemp("", "oplib-script-")
 	if err != nil {
-		return nil, fmt.Errorf("[%d]临时目录创建失败: %w", ErrCodeScriptExec, err)
+		return nil, errx.Wrap(ErrCodeScriptExec, "临时目录创建失败", err)
 	}
 	defer os.RemoveAll(dir) // 清理护栏
 	scriptPath := fmt.Sprintf("%s/main.%s", dir, scriptExt(op.ScriptLang))
 	if err := os.WriteFile(scriptPath, []byte(op.ScriptCode), 0o700); err != nil {
-		return nil, fmt.Errorf("[%d]脚本写入失败: %w", ErrCodeScriptExec, err)
+		return nil, errx.Wrap(ErrCodeScriptExec, "脚本写入失败", err)
 	}
 	argsPath := fmt.Sprintf("%s/args.json", dir)
 	if err := os.WriteFile(argsPath, []byte(argsJSON), 0o600); err != nil {
-		return nil, fmt.Errorf("[%d]参数写入失败: %w", ErrCodeScriptExec, err)
+		return nil, errx.Wrap(ErrCodeScriptExec, "参数写入失败", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), scriptTimeout)
@@ -67,14 +69,14 @@ func RunScriptOperator(op *model.OplibOperator, argsJSON string) (any, error) {
 		out = out[:scriptMaxOutput]
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return nil, fmt.Errorf("[%d]脚本执行超时(%s)", ErrCodeScriptExec, scriptTimeout)
+		return nil, errx.New(ErrCodeScriptExec, fmt.Sprintf("脚本执行超时(%s)", scriptTimeout))
 	}
 	if err != nil {
 		tail := string(out)
 		if len(tail) > 500 {
 			tail = tail[len(tail)-500:]
 		}
-		return nil, fmt.Errorf("[%d]脚本执行失败: %s", ErrCodeScriptExec, truncateSample(tail))
+		return nil, errx.New(ErrCodeScriptExec, "脚本执行失败: "+text.Truncate(tail, 64))
 	}
 	// 输出契约：脚本须输出 JSON（对象或其它 JSON 值）；非 JSON 原文返回字符串
 	var parsed any
@@ -97,13 +99,13 @@ func saveScriptFields(op *model.OplibOperator) error {
 		return nil
 	}
 	if !ValidScriptLang(op.ScriptLang) {
-		return fmt.Errorf("[%d]脚本算子解释器仅支持 python3/node", ErrCodeScriptLang)
+		return errx.New(ErrCodeScriptLang, "脚本算子解释器仅支持 python3/node")
 	}
 	if strings.TrimSpace(op.ScriptCode) == "" {
-		return fmt.Errorf("[%d]脚本算子必须提供代码", ErrCodeScriptLang)
+		return errx.New(ErrCodeScriptLang, "脚本算子必须提供代码")
 	}
 	if len(op.ScriptCode) > scriptMaxCode {
-		return fmt.Errorf("[%d]脚本超过 64KB 上限", ErrCodeScriptLang)
+		return errx.New(ErrCodeScriptLang, "脚本超过 64KB 上限")
 	}
 	return nil
 }
