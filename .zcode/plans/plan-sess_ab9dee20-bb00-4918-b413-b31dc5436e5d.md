@@ -72,3 +72,25 @@
 4. 提交后 `bash scripts/check-commit.sh HEAD 1` 校验提交格式
 
 全量收官：`make test` + `make build-web` + `check-commit.sh` 全量回归 + 确认 25 插件逐个有对应 refactor 提交。
+
+## 七、完成情况（2026-12-12）
+
+23 个插件目录逐个有对应 refactor 提交（计划所列 org 在仓库中不存在）。其中 22 个（21 个业务插件 + announcement）完成 repo 层抽取、依赖注入与 errx 错误契约；auto / email 无自有业务逻辑与数据访问，仅做 v2 接口化迁移与减法清理。自共享内核提交 `84f47b8` 起，连同 errx 修正与收官文档共 33 个提交。收官时全量 `go build` / `go vet` / `go test` 绿（38 包），`audit_routes.sh` 仅既有 WARN。
+
+| 项 | 结果 |
+|---|---|
+| 范围内改动 | 609 个文件，+35989 / −10036 |
+| repo 层 | 22 个插件建立 `repo/`（auto / email 后端无数据访问，未建）；service 层的 `global.GVA_DB` 仅余每插件一处 `dbh()` 惰性回退（22 处） |
+| 依赖注入 | 9 个包级单例服务组嵌入 `serviceBase`，其余 13 个用 `NewXxxService(db, …)` 构造注入 |
+| 错误契约 | api 层 611 处 `errx.Respond`；261 处保留 `response.FailWithMessage(err.Error(), c)`；4 处插件内错误码重号已消除 |
+| 共享内核 | `text` 8 个文件、`csvx` 2 个文件接入；`data.Page` 8 处；口径不同的本地助手保留 |
+| 测试 | 测试文件 117 个、+16000 行（内存库 DB 路径单测，夹具 `data.OpenMemory` 23 处）；既有测试只删除 1 个——auto 空壳 service 包的 `TestServiceGroupAppProvidesAutoServices`（随零引用的空壳包移除） |
+
+与计划的出入：
+
+- 错误响应的 `code` 由通用失败码 7 变为分段码（计划目标），`msg` 与 HTTP 200 不变；web 按 `code !== 0` 判失败、无对 7 的特判，未改动。
+- llmops 的错误文案保留 `[码]文案`：26 处既有测试按消息中的数字断言。
+- api 层未做全量替换：`err` 可达裸错误（外部服务、解析、密钥）的站点保留原响应，避免真实原因被兜底文案遮蔽。
+- 分页未统一到 `data.Page`：多数分页随 GORM 访问迁入各插件 repo 的分页方法，响应结构不变。
+
+留档待决（未改动）：exam 的 `uk_exam_user` 唯一索引只建在 `user_key` 上；monitor 的 `PruneOld` 第一轮后不再生效；若干插件按主键取行时任何读库错误都报「不存在」；container / k8s / pipeline 的软删除记录占用同名唯一索引，删后无法重建同名记录。

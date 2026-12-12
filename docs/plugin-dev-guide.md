@@ -1,6 +1,6 @@
 # 白泽（BaiZe）插件开发规范
 
-> 适用范围：所有业务插件（asset / term / job / pipeline / container / k8s / gpu / dbops / monitor / workflow / org / aiops 等）。
+> 适用范围：所有业务插件（asset / term / job / pipeline / container / k8s / gpu / dbops / monitor / workflow / aiops / llmops 等）。
 > 功能总览与里程碑口径见仓库根 [README.md](../README.md)；接口与错误码分段规范见本文第 4 节。
 
 ## 1. 总原则
@@ -109,6 +109,7 @@ func Router(engine *gin.Engine) {
 - casbin 策略按角色收敛口径注册（888 全量；普通角色按只读/写分类，参考 workflow `Casbin()` 的 roles 分支）。
 - 种子一律幂等（先查后插），重复启动不重复插入。
 - 排查顺序：404 先查 #2；403 先查 #4（casbin 缓存重启后生效）。
+- 服务端代码落点：`repo/` 取数方法 → `service/` 业务与错误（见 4.1 / 4.3）→ `api/v1/` 中 `errx.Respond`。
 
 ## 4. 编码红线（会话协议第 5 条展开）
 
@@ -244,3 +245,5 @@ NEW_OPS_TEST_HOST=root@x.x.x.x make deploy-host   # 其他机器
 | announcement / email / auto / plugin-tool | GVA 官方插件，保留 | 底座 |
 
 里程碑与各插件功能总览以仓库根 [README.md](../README.md) 为准。
+
+架构重写（2026-12-12 完成）：22 个插件完成 repo 层抽取、依赖注入与 errx 错误契约（auto / email 仅迁移 v2 注册与清理），约定见第 4 节；完成数据与留档事项见[重写计划第七节](../.zcode/plans/plan-sess_ab9dee20-bb00-4918-b413-b31dc5436e5d.md)。

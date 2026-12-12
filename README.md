@@ -228,6 +228,7 @@
 | 实时通道 | WebSocket（WebSSH / SFTP / 容器与 Pod 终端与日志）· SSE（流水线日志） |
 | 执行通道 | Go SSH（密码/私钥/keyboard-interactive）· Docker SDK · client-go · Helm SDK v3.22 |
 | 数据 | MySQL / SQLite（零依赖部署）· Redis（可选） |
+| 插件分层 | api → service → repo · 依赖注入 · errx 统一错误契约（分段错误码直达响应 `code`） |
 | CI | GitHub Actions（server: build/vet/test；web: build） |
 
 ```
@@ -391,7 +392,9 @@ new-ops/
 │   │   ├── llmops/               # 大模型应用开发平台（八能力域 + 数据集）
 │   │   ├── oplib/                # 算子库（内置算子/脚本执行/DAG 编排）
 │   │   ├── exam/                 # 考试系统（题库/组卷/分布式考试/终端）
-│   │   └── org/                  # 骨架就绪（钉钉待企业配置）
+│   │   ├── artsci/ fanhua/ ziqiang/ eduadmin/ crossauth/ policyreg/  # 学科工具/文科/理科/教育管理/跨校认证/制度
+│   │   ├── plugin-tool/          # 共享内核：errx / text / csvx / data
+│   │   └── announcement/ email/ auto/  # GVA 官方插件（v2 接口化注册）
 │   └── ...                       # GVA 底座（零修改）
 ├── web/src/plugin/               # 各插件前端视图（与 server/plugin 同名对应）
 ├── docs/plugin-dev-guide.md      # 插件开发规范
@@ -429,6 +432,7 @@ server/plugin/<name>/
 | M7 | workflow 工单 + aiops LLM 网关/Pod AI 诊断/MCP；org 钉钉待配置 | ✅ 主体交付 |
 | M8 | Helm 全生命周期（values 表单）+ 命名空间授权 + Compose/模板化 + AI 诊断 | ✅ 全部交付 |
 | M9 | Agent 通道全链（100 并发压测通过、本地 E2E）；集群内 daemon 级 E2E | ✅ 主体交付 |
+| 架构重写 | 22 个插件：repo 层抽取 + 依赖注入 + errx 错误契约 + 共享内核去重 + 内存库 DB 路径单测（auto / email 仅迁移 v2 注册与清理） | ✅ 全部交付（2026-12-12） |
 
 - 发布：`v0.1.0`（M0-M2）→ `v0.2.0`（+M3/M4/M6 monitor/M7 workflow）→ **`v0.3.0-rc1`**（+M8/M9 全链 + goInception + AI 运维 + 应用模板化）
 - 接口仍可能调整；生产部署前请完成安全复核（JWT 密钥、验证码、主密钥轮换）

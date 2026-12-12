@@ -68,12 +68,13 @@ GVA 上游能力：JWT 认证、Casbin v3 鉴权、操作日志中间件、统�
 ## 三、整合约定（全项目统一口径）
 
 1. **插件六处接线**：plugin.go → initialize.{Gorm, Api, Menu, Casbin, Router} + router/enter.go；路由-API 记录-Casbin 三者必须一致（本轮审计修复 4 个存量缺口，六个新插件 100%）。
-2. **错误码分段独占**：每插件一段（见 E 表），通用错误沿用 GVA 7xxx；审计确认无冲突。
+2. **错误码分段独占**：每插件一段（见 E 表），通用错误沿用 GVA 7xxx。业务错误以 `errx.AppError` 返回并经 `errx.Respond` 到达响应 `code` 字段（此前只出现在消息文本里）；各业务插件另有一个存储类统一码（落库 / 查询失败）。写法与完整清单见 [plugin-dev-guide 4.3 / 4.4](plugin-dev-guide.md)。
 3. **凭据安全**：一律 `asset/crypto` AES-GCM 密文落库、接口不回显明文（asset/eduadmin/crossauth 已对齐）。
 4. **chat 统一出口**：依赖大模型的功能一律走 llmops 网关 + `chatFn` 变量注入锚点 + 未配置模型规则口径 fallback + 假模型单测（exam J03 → fanhua N13 → policyreg R08 同口径）。
 5. **幂等种子**：菜单/API/Casbin/业务种子全部 FirstOrCreate/按名幂等，重启无损。
 6. **CSV 导出口径**：strings.Builder + 中文表头 + 纯函数（exam I07 → eduadmin P29 → fanhua corpus 同口径）。
 7. **相似度/分词自实现**：bigram（N05/O05/R04）、编辑相似度（N03）、aHash+汉明（O03/O10）、滑窗抄袭（O05）均纯标准库，零第三方依赖。
+8. **插件分层**：api → service → repo；GORM 访问只在 `repo/`，service 经注入的 db + repo 取数，DB 路径单测用 sqlite 内存库（`data.OpenMemory`）。
 
 ## 四、本轮整合审计记录（2026-11-12）
 
@@ -86,3 +87,7 @@ GVA 上游能力：JWT 认证、Casbin v3 鉴权、操作日志中间件、统�
 | term sftp ×6 登记缺失 | ❌ 存量 | ✅ 补 API+Casbin |
 | 错误码分段冲突 | ✅ 无（仅常量误报） | — |
 | WS/Webhook/SSE 特殊路由（agent/container/exam 终端/pipeline/term ws/llmops） | 非 private 组或通道型注册，不属于本审计口径 | 保留现状 |
+
+## 五、架构重写落地（2026-12-12）
+
+22 个插件（21 个业务插件 + announcement）完成 repo 层抽取 + 依赖注入 + errx 错误契约；auto / email 无自有业务逻辑与数据访问，仅做 v2 接口化迁移与减法清理。完成后 service 层对 `global.GVA_DB` 的引用仅余每插件一处惰性回退。重写中另消除 4 处插件内错误码重号（asset 1012/1013、container 1412/1413、llmops 2298/2299），按「先定义者保留」错开。完成数据与留档事项见[重写计划第七节](../.zcode/plans/plan-sess_ab9dee20-bb00-4918-b413-b31dc5436e5d.md)。
