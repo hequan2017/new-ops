@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // callLogsToCSV 调用日志 CSV（纯函数，测试锚点）
@@ -32,19 +32,17 @@ func callLogsToCSV(rows []model.LlmopsModelCallLog) string {
 
 // ExportModelCallLogs 调用日志导出（过滤口径同列表）
 func (s *LlmopsServiceStruct) ExportModelCallLogs(modelId uint, okFilter string) (string, error) {
-	db := global.GVA_DB.Model(&model.LlmopsModelCallLog{})
-	if modelId > 0 {
-		db = db.Where("model_id = ?", modelId)
-	}
+	var ok *bool
 	if okFilter == "true" || okFilter == "false" {
-		db = db.Where("ok = ?", okFilter == "true")
+		v := okFilter == "true"
+		ok = &v
 	}
-	var rows []model.LlmopsModelCallLog
-	if err := db.Order("id desc").Limit(10000).Find(&rows).Error; err != nil {
-		return "", err
+	rows, err := s.repo.ModelCallLogExportList(s.dbh(), modelId, ok)
+	if err != nil {
+		return "", errx.Wrap(ErrCodeLlmopsStore, "查询调用日志失败", err)
 	}
 	if len(rows) == 0 {
-		return "", fmt.Errorf("[%d]暂无调用日志", ErrCodeQuota)
+		return "", codeErr(ErrCodeQuota, "暂无调用日志")
 	}
 	return callLogsToCSV(rows), nil
 }

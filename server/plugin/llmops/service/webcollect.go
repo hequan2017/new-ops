@@ -5,7 +5,6 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"html"
 	"io"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -49,10 +47,10 @@ var (
 func ValidateWebURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("[%d]URL 无法解析: %s", ErrCodeWebURLBad, raw)
+		return codeErrf(ErrCodeWebURLBad, "URL 无法解析: %s", raw)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("[%d]仅支持 http/https，拒绝 %q", ErrCodeWebURLBad, u.Scheme)
+		return codeErrf(ErrCodeWebURLBad, "仅支持 http/https，拒绝 %q", u.Scheme)
 	}
 	return nil
 }
@@ -95,28 +93,28 @@ func (s *LlmopsServiceStruct) FetchWebPage(rawURL string) (title, text string, e
 	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("[%d]URL 非法: %w", ErrCodeWebURLBad, err)
+		return "", "", codeWrapf(ErrCodeWebURLBad, "URL 非法", err)
 	}
 	req.Header.Set("User-Agent", webFetchUserAgent)
 	resp, err := webHTTPClient.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("[%d]网页拉取失败: %w", ErrCodeWebFetch, err)
+		return "", "", codeWrapf(ErrCodeWebFetch, "网页拉取失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("[%d]网页拉取失败: HTTP %d", ErrCodeWebFetch, resp.StatusCode)
+		return "", "", codeErrf(ErrCodeWebFetch, "网页拉取失败: HTTP %d", resp.StatusCode)
 	}
 	ct := resp.Header.Get("Content-Type")
 	if ct != "" && !strings.Contains(strings.ToLower(ct), "html") && !strings.Contains(strings.ToLower(ct), "text/plain") {
-		return "", "", fmt.Errorf("[%d]不支持的响应类型: %s", ErrCodeWebFetch, ct)
+		return "", "", codeErrf(ErrCodeWebFetch, "不支持的响应类型: %s", ct)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBytes+1))
 	if err != nil {
-		return "", "", fmt.Errorf("[%d]网页读取失败: %w", ErrCodeWebFetch, err)
+		return "", "", codeWrapf(ErrCodeWebFetch, "网页读取失败", err)
 	}
 	title, text = ExtractHTMLText(string(body))
 	if strings.TrimSpace(text) == "" {
-		return title, text, fmt.Errorf("[%d]网页未抽取到正文", ErrCodeWebFetch)
+		return title, text, codeErr(ErrCodeWebFetch, "网页未抽取到正文")
 	}
 	return title, text, nil
 }
@@ -153,10 +151,10 @@ func (s *LlmopsServiceStruct) ImportWebPage(rawURL, providedName, tags string) (
 		Tags:     strings.TrimSpace(tags),
 		Size:     int64(len(text)),
 	}
-	if err := global.GVA_DB.Create(asset).Error; err != nil {
-		return nil, fmt.Errorf("[%d]采集入库失败: %w", ErrCodeImportFailed, err)
+	if err := s.repo.CreateDataAsset(s.dbh(), asset); err != nil {
+		return nil, codeWrapf(ErrCodeImportFailed, "采集入库失败", err)
 	}
-	recordAssetEvent(global.GVA_DB, asset.ID, "collect", "url:"+rawURL)
-	recordAssetEvent(global.GVA_DB, asset.ID, "parse", "html-text 正文抽取")
+	recordAssetEvent(s.dbh(), asset.ID, "collect", "url:"+rawURL)
+	recordAssetEvent(s.dbh(), asset.ID, "parse", "html-text 正文抽取")
 	return asset, nil
 }

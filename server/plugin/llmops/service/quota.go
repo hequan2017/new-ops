@@ -4,15 +4,13 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // ErrCodeQuota 配额域错误码。原为 2299，与数据集域通用码 ErrCodeDatasetBad 撞号——后者有既有测试按码断言、
@@ -32,10 +30,10 @@ func shouldReset(resetDate, today string) bool {
 // checkQuota 余量校验（纯函数：-1 不限）
 func checkQuota(q *model.LlmopsQuota) error {
 	if q.DailyTokenLimit >= 0 && q.UsedTokens >= q.DailyTokenLimit {
-		return fmt.Errorf("[%d]Token 日配额已用尽（%d/%d）", ErrCodeQuota, q.UsedTokens, q.DailyTokenLimit)
+		return codeErrf(ErrCodeQuota, "Token 日配额已用尽（%d/%d）", q.UsedTokens, q.DailyTokenLimit)
 	}
 	if q.DailyCallLimit >= 0 && q.UsedCalls >= q.DailyCallLimit {
-		return fmt.Errorf("[%d]调用日配额已用尽（%d/%d）", ErrCodeQuota, q.UsedCalls, q.DailyCallLimit)
+		return codeErrf(ErrCodeQuota, "调用日配额已用尽（%d/%d）", q.UsedCalls, q.DailyCallLimit)
 	}
 	return nil
 }
@@ -46,65 +44,63 @@ func today() string { return time.Now().Format("2006-01-02") }
 // SetQuota 设置配额（管理面 upsert）
 func (s *LlmopsServiceStruct) SetQuota(scope, scopeKey string, tokenLimit, callLimit int64) (*model.LlmopsQuota, error) {
 	if !ValidQuotaScope(scope) || strings.TrimSpace(scopeKey) == "" {
-		return nil, fmt.Errorf("[%d]维度须为 user/agent 且键必填", ErrCodeQuota)
+		return nil, codeErr(ErrCodeQuota, "维度须为 user/agent 且键必填")
 	}
 	if tokenLimit < -1 || callLimit < -1 {
-		return nil, fmt.Errorf("[%d]上限非法（-1 表示不限）", ErrCodeQuota)
+		return nil, codeErr(ErrCodeQuota, "上限非法（-1 表示不限）")
 	}
-	var q model.LlmopsQuota
-	err := global.GVA_DB.Where("scope = ? AND scope_key = ?", scope, scopeKey).First(&q).Error
+	q, err := s.repo.FindQuotaByScope(s.dbh(), scope, scopeKey)
 	if err == gorm.ErrRecordNotFound {
-		q = model.LlmopsQuota{Scope: scope, ScopeKey: scopeKey,
+		q = &model.LlmopsQuota{Scope: scope, ScopeKey: scopeKey,
 			DailyTokenLimit: tokenLimit, DailyCallLimit: callLimit, ResetDate: today()}
-		if err := global.GVA_DB.Create(&q).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateQuota(s.dbh(), q); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "创建配额失败", err)
 		}
-		return &q, nil
+		return q, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询配额失败", err)
 	}
-	if err := global.GVA_DB.Model(&q).Updates(map[string]any{
+	if err := s.repo.UpdateQuotaColumns(s.dbh(), q, map[string]any{
 		"daily_token_limit": tokenLimit, "daily_call_limit": callLimit,
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新配额失败", err)
 	}
 	q.DailyTokenLimit, q.DailyCallLimit = tokenLimit, callLimit
-	return &q, nil
+	return q, nil
 }
 
 // GetQuotas 配额列表
 func (s *LlmopsServiceStruct) GetQuotas(scope string) ([]model.LlmopsQuota, error) {
-	db := global.GVA_DB.Model(&model.LlmopsQuota{})
-	if scope != "" {
-		if !ValidQuotaScope(scope) {
-			return nil, fmt.Errorf("[%d]不支持的维度: %s", ErrCodeQuota, scope)
-		}
-		db = db.Where("scope = ?", scope)
+	if scope != "" && !ValidQuotaScope(scope) {
+		return nil, codeErrf(ErrCodeQuota, "不支持的维度: %s", scope)
 	}
-	var list []model.LlmopsQuota
-	err := db.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.QuotaList(s.dbh(), scope)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询配额列表失败", err)
+	}
+	return list, nil
 }
 
 // ConsumeQuota 扣减（行锁事务：跨日先重置；超限拒并回滚）
 func (s *LlmopsServiceStruct) ConsumeQuota(scope, scopeKey string, tokens, calls int64) (*model.LlmopsQuota, error) {
 	if !ValidQuotaScope(scope) {
-		return nil, fmt.Errorf("[%d]维度须为 user/agent", ErrCodeQuota)
+		return nil, codeErr(ErrCodeQuota, "维度须为 user/agent")
 	}
 	var q model.LlmopsQuota
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
 		// 行锁取行（无则建默认档）
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("scope = ? AND scope_key = ?", scope, scopeKey).First(&q).Error
+		locked, err := s.repo.LockQuotaByScope(tx, scope, scopeKey)
 		if err == gorm.ErrRecordNotFound {
 			q = model.LlmopsQuota{Scope: scope, ScopeKey: scopeKey,
 				DailyTokenLimit: 1000000, DailyCallLimit: 1000, ResetDate: today()}
-			if err := tx.Create(&q).Error; err != nil {
+			if err := s.repo.CreateQuota(tx, &q); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
+		} else {
+			q = *locked
 		}
 		// 跨日重置
 		if shouldReset(q.ResetDate, today()) {
@@ -115,12 +111,16 @@ func (s *LlmopsServiceStruct) ConsumeQuota(scope, scopeKey string, tokens, calls
 		}
 		q.UsedTokens += tokens
 		q.UsedCalls += calls
-		return tx.Model(&q).Updates(map[string]any{
+		return s.repo.UpdateQuotaColumns(tx, &q, map[string]any{
 			"used_tokens": q.UsedTokens, "used_calls": q.UsedCalls, "reset_date": q.ResetDate,
-		}).Error
+		})
 	})
 	if err != nil {
-		return nil, err
+		// 事务内业务错误（配额用尽 2263）保持原码上抛；裸存储错误统一携带存储码
+		if errx.CodeOf(err) != 0 {
+			return nil, err
+		}
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "扣减配额失败", err)
 	}
 	return &q, nil
 }

@@ -6,14 +6,13 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"mime/multipart"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -45,7 +44,7 @@ type AsrAdapter interface {
 type NoopAsrAdapter struct{}
 
 func (*NoopAsrAdapter) Transcribe(context.Context, []byte, string) (string, error) {
-	return "", fmt.Errorf("[%d]ASR 转写服务未配置", ErrCodeAsrNotConfigured)
+	return "", codeErr(ErrCodeAsrNotConfigured, "ASR 转写服务未配置")
 }
 
 // Asr 当前 ASR 适配器（替换点）
@@ -64,15 +63,15 @@ type mediaMeta struct {
 // ImportMedia 音视频/图片上传：仅元数据编目（status=draft，转写/OCR 待适配器）
 func (s *LlmopsServiceStruct) ImportMedia(fh *multipart.FileHeader, providedName, tags string) (*model.LlmopsDataAsset, error) {
 	if fh == nil || fh.Size == 0 {
-		return nil, fmt.Errorf("[%d]上传文件为空", ErrCodeImportNoFile)
+		return nil, codeErr(ErrCodeImportNoFile, "上传文件为空")
 	}
 	if fh.Size > ImportMaxBytes {
-		return nil, fmt.Errorf("[%d]文件超过 %dMB 上限", ErrCodeImportTooBig, ImportMaxBytes>>20)
+		return nil, codeErrf(ErrCodeImportTooBig, "文件超过 %dMB 上限", ImportMaxBytes>>20)
 	}
 	ext := strings.ToLower(filepath.Ext(fh.Filename))
 	kind := MediaKindOf(ext)
 	if kind == "" {
-		return nil, fmt.Errorf("[%d]非媒体文件类型: %s", ErrCodeMediaExtBad, ext)
+		return nil, codeErrf(ErrCodeMediaExtBad, "非媒体文件类型: %s", ext)
 	}
 	// 不读取内容，仅取元数据（大文件友好）
 	meta, _ := json.Marshal(mediaMeta{
@@ -89,35 +88,35 @@ func (s *LlmopsServiceStruct) ImportMedia(fh *multipart.FileHeader, providedName
 		Tags:     strings.TrimSpace(tags),
 		Size:     fh.Size,
 	}
-	if err := global.GVA_DB.Create(asset).Error; err != nil {
-		return nil, fmt.Errorf("[%d]编目入库失败: %w", ErrCodeImportFailed, err)
+	if err := s.repo.CreateDataAsset(s.dbh(), asset); err != nil {
+		return nil, codeWrapf(ErrCodeImportFailed, "编目入库失败", err)
 	}
-	recordAssetEvent(global.GVA_DB, asset.ID, "collect", "media:"+fh.Filename)
+	recordAssetEvent(s.dbh(), asset.ID, "collect", "media:"+fh.Filename)
 	return asset, nil
 }
 
 // TranscribeMedia 音频/视频转写：调 ASR 适配器，成功后正文落 rawText(status=parsed)
 func (s *LlmopsServiceStruct) TranscribeMedia(assetId uint) (*model.LlmopsDataAsset, error) {
-	var asset model.LlmopsDataAsset
-	if err := global.GVA_DB.First(&asset, assetId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]数据资产不存在", ErrCodeAssetNotFound)
+	asset, err := s.repo.FindDataAssetByID(s.dbh(), assetId)
+	if err != nil {
+		return nil, codeErr(ErrCodeAssetNotFound, "数据资产不存在")
 	}
 	if asset.DataType != "audio" && asset.DataType != "video" {
-		return nil, fmt.Errorf("[%d]仅音频/视频资产支持转写（当前 %s）", ErrCodeMediaNotTranscribable, asset.DataType)
+		return nil, codeErrf(ErrCodeMediaNotTranscribable, "仅音频/视频资产支持转写（当前 %s）", asset.DataType)
 	}
 	text, err := Asr.Transcribe(context.Background(), nil, asset.Name)
 	if err != nil {
 		return nil, err
 	}
-	if err := global.GVA_DB.Model(&asset).Updates(map[string]any{
+	if err := s.repo.UpdateDataAssetColumns(s.dbh(), asset, map[string]any{
 		"raw_text": text, "status": "parsed",
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "更新转写结果失败", err)
 	}
-	recordAssetEvent(global.GVA_DB, assetId, "parse", "ASR 转写完成")
+	recordAssetEvent(s.dbh(), assetId, "parse", "ASR 转写完成")
 	asset.RawText = text
 	asset.Status = "parsed"
-	return &asset, nil
+	return asset, nil
 }
 
 // ParseTimeRange 时间范围解析（支持 RFC3339 / 2006-01-02 15:04:05 / 2006-01-02，begin>end 报错）
@@ -132,7 +131,7 @@ func ParseTimeRange(begin, end string) (time.Time, time.Time, error) {
 				return t, nil
 			}
 		}
-		return zero, fmt.Errorf("[%d]%s 时间格式非法: %s", ErrCodeTimeRange, field, s)
+		return zero, codeErrf(ErrCodeTimeRange, "%s 时间格式非法: %s", field, s)
 	}
 	bt, et := zero, zero
 	var err error
@@ -147,7 +146,7 @@ func ParseTimeRange(begin, end string) (time.Time, time.Time, error) {
 		}
 	}
 	if !bt.IsZero() && !et.IsZero() && bt.After(et) {
-		return zero, zero, fmt.Errorf("[%d]begin 不得晚于 end", ErrCodeTimeRange)
+		return zero, zero, codeErr(ErrCodeTimeRange, "begin 不得晚于 end")
 	}
 	return bt, et, nil
 }

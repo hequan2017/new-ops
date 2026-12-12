@@ -3,11 +3,10 @@ package service
 
 import (
 	"encoding/csv"
-	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段末位 2299，数据集域通用）
@@ -55,71 +54,66 @@ func CountDatasetSamples(content, format string) int {
 
 // GetDatasets 数据集列表（用途过滤）
 func (s *LlmopsServiceStruct) GetDatasets(purpose string) ([]model.LlmopsDataset, error) {
-	db := global.GVA_DB.Model(&model.LlmopsDataset{})
-	if purpose != "" {
-		if !ValidDatasetPurpose(purpose) {
-			return nil, fmt.Errorf("[%d]不支持的用途: %s", ErrCodeDatasetBad, purpose)
-		}
-		db = db.Where("purpose = ?", purpose)
+	if purpose != "" && !ValidDatasetPurpose(purpose) {
+		return nil, codeErrf(ErrCodeDatasetBad, "不支持的用途: %s", purpose)
 	}
-	var list []model.LlmopsDataset
-	err := db.Order("id desc").Find(&list).Error
-	return list, err
+	list, err := s.repo.DatasetList(s.dbh(), purpose)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询数据集列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveDataset 新建/更新数据集（样本数自动计数）
 func (s *LlmopsServiceStruct) SaveDataset(in *model.LlmopsDataset) (*model.LlmopsDataset, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidDatasetPurpose(in.Purpose) {
-		return nil, fmt.Errorf("[%d]名称必填且用途须为 sft/rlhf/eval/exam", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "名称必填且用途须为 sft/rlhf/eval/exam")
 	}
 	if in.Format == "" {
 		in.Format = "jsonl"
 	}
 	if !ValidDatasetFormat(in.Format) {
-		return nil, fmt.Errorf("[%d]格式须为 jsonl/csv", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "格式须为 jsonl/csv")
 	}
 	if strings.TrimSpace(in.Version) == "" {
 		in.Version = "v1"
 	}
 	in.SampleCount = CountDatasetSamples(in.Content, in.Format)
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsDataset{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountDatasetByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "统计数据集重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]数据集名已存在", ErrCodeDatasetBad)
+		return nil, codeErr(ErrCodeDatasetBad, "数据集名已存在")
 	}
 	if in.ID > 0 {
-		var d model.LlmopsDataset
-		if err := global.GVA_DB.First(&d, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]数据集不存在", ErrCodeDatasetBad)
+		d, err := s.repo.FindDatasetByID(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeDatasetBad, "数据集不存在")
 		}
-		err := global.GVA_DB.Model(&d).Updates(map[string]any{
+		if err := s.repo.UpdateDatasetColumns(s.dbh(), d, map[string]any{
 			"name": in.Name, "purpose": in.Purpose, "format": in.Format,
 			"version": in.Version, "license": in.License,
 			"sample_count": in.SampleCount, "content": in.Content, "desc": in.Desc,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新数据集失败", err)
 		}
-		return &d, nil
+		return d, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateDataset(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建数据集失败", err)
 	}
 	return in, nil
 }
 
 // DeleteDataset 删除数据集（软删除）
 func (s *LlmopsServiceStruct) DeleteDataset(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsDataset{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteDataset(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除数据集失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]数据集不存在", ErrCodeDatasetBad)
+	if rows == 0 {
+		return codeErr(ErrCodeDatasetBad, "数据集不存在")
 	}
 	return nil
 }

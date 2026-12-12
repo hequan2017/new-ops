@@ -13,10 +13,9 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 
 	"gorm.io/gorm"
-
-	"github.com/hequan2017/new-ops/server/global"
 )
 
 // 错误码（llmops 段续用）
@@ -69,7 +68,7 @@ func ParseFieldMap(raw string) (map[string]string, error) {
 	}
 	var m map[string]string
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil, fmt.Errorf("[%d]字段映射须为 JSON 对象: %w", ErrCodeConnBad, err)
+		return nil, codeWrapf(ErrCodeConnBad, "字段映射须为 JSON 对象", err)
 	}
 	return m, nil
 }
@@ -78,11 +77,11 @@ func ParseFieldMap(raw string) (map[string]string, error) {
 func probeConnector(baseUrl string, headers map[string]string) error {
 	base := strings.TrimRight(strings.TrimSpace(baseUrl), "/")
 	if base == "" {
-		return fmt.Errorf("[%d]未配置系统地址", ErrCodeConnBad)
+		return codeErr(ErrCodeConnBad, "未配置系统地址")
 	}
 	req, err := http.NewRequest(http.MethodGet, base, nil)
 	if err != nil {
-		return fmt.Errorf("[%d]地址非法: %w", ErrCodeConnBad, err)
+		return codeWrapf(ErrCodeConnBad, "地址非法", err)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -90,7 +89,7 @@ func probeConnector(baseUrl string, headers map[string]string) error {
 	client := &http.Client{Timeout: connProbeTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("[%d]连通测试失败: %w", ErrCodeConnBad, err)
+		return codeWrapf(ErrCodeConnBad, "连通测试失败", err)
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
@@ -99,9 +98,11 @@ func probeConnector(baseUrl string, headers map[string]string) error {
 
 // GetConnectors 连接器列表
 func (s *LlmopsServiceStruct) GetConnectors() ([]model.LlmopsConnector, error) {
-	var list []model.LlmopsConnector
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.ConnectorList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询连接器列表失败", err)
+	}
+	return list, nil
 }
 
 // ConnectorIn 连接器保存入参（authValue 明文独立传输）
@@ -113,22 +114,21 @@ type ConnectorIn struct {
 // SaveConnector 新建/更新连接器（authValue 留空不改）
 func (s *LlmopsServiceStruct) SaveConnector(in *ConnectorIn) (*model.LlmopsConnector, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidConnectorType(in.Type) || !ValidAuthType(in.AuthType) {
-		return nil, fmt.Errorf("[%d]名称必填且类型须为 erp/crm/oa/scm、鉴权 none/bearer/basic/apikey", ErrCodeConnBad)
+		return nil, codeErr(ErrCodeConnBad, "名称必填且类型须为 erp/crm/oa/scm、鉴权 none/bearer/basic/apikey")
 	}
 	if err := ValidateModelBaseURL(in.BaseUrl); err != nil {
-		return nil, fmt.Errorf("[%d]%w", ErrCodeConnBad, err)
+		// 原形态为 [码]%w 重编码：消息逐字保留为「[2290]」+原因文案（codeWrapf 会插入「: 」分隔，故走 %s）
+		return nil, codeErrf(ErrCodeConnBad, "%s", err)
 	}
 	if _, err := ParseFieldMap(in.FieldMap); err != nil {
 		return nil, err
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsConnector{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountConnectorByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "统计连接器重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]连接器名已存在", ErrCodeConnBad)
+		return nil, codeErr(ErrCodeConnBad, "连接器名已存在")
 	}
 	encAuth := ""
 	if strings.TrimSpace(in.AuthValue) != "" {
@@ -139,9 +139,9 @@ func (s *LlmopsServiceStruct) SaveConnector(in *ConnectorIn) (*model.LlmopsConne
 		encAuth = e
 	}
 	if in.ID > 0 {
-		var c model.LlmopsConnector
-		if err := global.GVA_DB.First(&c, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]连接器不存在", ErrCodeConnNotFound)
+		c, err := s.repo.FindConnectorByID(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeConnNotFound, "连接器不存在")
 		}
 		updates := map[string]any{
 			"name": in.Name, "type": in.Type, "base_url": in.BaseUrl, "auth_type": in.AuthType,
@@ -150,10 +150,10 @@ func (s *LlmopsServiceStruct) SaveConnector(in *ConnectorIn) (*model.LlmopsConne
 		if encAuth != "" {
 			updates["auth_value"] = encAuth
 		}
-		if err := global.GVA_DB.Model(&c).Updates(updates).Error; err != nil {
-			return nil, err
+		if err := s.repo.UpdateConnectorColumns(s.dbh(), c, updates); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新连接器失败", err)
 		}
-		return &c, nil
+		return c, nil
 	}
 	c := &model.LlmopsConnector{
 		Name: in.Name, Type: in.Type, BaseUrl: in.BaseUrl, AuthType: in.AuthType,
@@ -162,20 +162,20 @@ func (s *LlmopsServiceStruct) SaveConnector(in *ConnectorIn) (*model.LlmopsConne
 	if c.Status == "" {
 		c.Status = "enabled"
 	}
-	if err := global.GVA_DB.Create(c).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateConnector(s.dbh(), c); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建连接器失败", err)
 	}
 	return c, nil
 }
 
 // TestConnector 连通测试（解密鉴权值即用即弃）
 func (s *LlmopsServiceStruct) TestConnector(id uint) error {
-	var c model.LlmopsConnector
-	if err := global.GVA_DB.First(&c, id).Error; err != nil {
+	c, err := s.repo.FindConnectorByID(s.dbh(), id)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return fmt.Errorf("[%d]连接器不存在", ErrCodeConnNotFound)
+			return codeErr(ErrCodeConnNotFound, "连接器不存在")
 		}
-		return err
+		return errx.Wrap(ErrCodeLlmopsStore, "查询连接器失败", err)
 	}
 	authValue := ""
 	if strings.TrimSpace(c.AuthValue) != "" {
@@ -190,12 +190,12 @@ func (s *LlmopsServiceStruct) TestConnector(id uint) error {
 
 // DeleteConnector 删除连接器
 func (s *LlmopsServiceStruct) DeleteConnector(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsConnector{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteConnector(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除连接器失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]连接器不存在", ErrCodeConnNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodeConnNotFound, "连接器不存在")
 	}
 	return nil
 }

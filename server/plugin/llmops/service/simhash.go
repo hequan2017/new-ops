@@ -4,12 +4,10 @@
 package service
 
 import (
-	"fmt"
 	"hash/fnv"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -61,17 +59,17 @@ type DupHit struct {
 
 // DetectDocDuplicate 检测指定文档与库内既有文档的重复（同库，排除自身）
 func (s *LlmopsServiceStruct) DetectDocDuplicate(kbId, docId uint) ([]DupHit, error) {
-	var target model.LlmopsKnowledgeDoc
-	if err := global.GVA_DB.First(&target, docId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]文档不存在", ErrCodeKbDocMiss)
+	target, err := s.repo.FindKnowledgeDocByID(s.dbh(), docId)
+	if err != nil {
+		return nil, codeErr(ErrCodeKbDocMiss, "文档不存在")
 	}
 	if target.KbId != kbId {
-		return nil, fmt.Errorf("[%d]文档不属于该知识库", ErrCodeKbDocMiss)
+		return nil, codeErr(ErrCodeKbDocMiss, "文档不属于该知识库")
 	}
 	targetHash := Simhash64(target.Content)
-	var docs []model.LlmopsKnowledgeDoc
-	if err := global.GVA_DB.Where("kb_id = ? AND id <> ?", kbId, docId).Find(&docs).Error; err != nil {
-		return nil, err
+	docs, err := s.repo.KnowledgeDocListByKb(s.dbh(), kbId, docId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询知识库文档失败", err)
 	}
 	hits := []DupHit{}
 	for _, d := range docs {

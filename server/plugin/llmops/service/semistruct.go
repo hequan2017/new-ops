@@ -14,7 +14,6 @@ import (
 
 	yamlLib "sigs.k8s.io/yaml"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -113,7 +112,7 @@ func DetectSemiFormat(content []byte) string {
 func ParseJSONSchema(content []byte) ([]SemiField, error) {
 	var v any
 	if err := json.Unmarshal(content, &v); err != nil {
-		return nil, fmt.Errorf("[%d]JSON 解析失败: %w", ErrCodeSemiParse, err)
+		return nil, codeWrapf(ErrCodeSemiParse, "JSON 解析失败", err)
 	}
 	return summarizeAny(v), nil
 }
@@ -122,7 +121,7 @@ func ParseJSONSchema(content []byte) ([]SemiField, error) {
 func ParseYAMLSchema(content []byte) ([]SemiField, error) {
 	var v any
 	if err := yamlLib.Unmarshal(content, &v); err != nil {
-		return nil, fmt.Errorf("[%d]YAML 解析失败: %w", ErrCodeSemiParse, err)
+		return nil, codeWrapf(ErrCodeSemiParse, "YAML 解析失败", err)
 	}
 	return summarizeAny(v), nil
 }
@@ -141,7 +140,7 @@ func ParseXMLSchema(content []byte) ([]SemiField, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("[%d]XML 解析失败: %w", ErrCodeSemiParse, err)
+			return nil, codeWrapf(ErrCodeSemiParse, "XML 解析失败", err)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -176,11 +175,11 @@ func ParseXMLSchema(content []byte) ([]SemiField, error) {
 // ImportSemiStruct 半结构化数据编目落库（格式自动探测，字段清单入 metaJSON）
 func (s *LlmopsServiceStruct) ImportSemiStruct(providedName string, content []byte, tags string) (*model.LlmopsDataAsset, error) {
 	if int64(len(content)) > semiMaxBytes {
-		return nil, fmt.Errorf("[%d]内容超过 %dMB 上限", ErrCodeSemiParse, semiMaxBytes>>20)
+		return nil, codeErrf(ErrCodeSemiParse, "内容超过 %dMB 上限", semiMaxBytes>>20)
 	}
 	format := DetectSemiFormat(content)
 	if format == "" {
-		return nil, fmt.Errorf("[%d]内容为空", ErrCodeImportEmpty)
+		return nil, codeErr(ErrCodeImportEmpty, "内容为空")
 	}
 	var fields []SemiField
 	var err error
@@ -196,7 +195,7 @@ func (s *LlmopsServiceStruct) ImportSemiStruct(providedName string, content []by
 		return nil, err
 	}
 	if len(fields) == 0 {
-		return nil, fmt.Errorf("[%d]未抽取到顶层字段", ErrCodeSemiNoField)
+		return nil, codeErr(ErrCodeSemiNoField, "未抽取到顶层字段")
 	}
 	meta, _ := json.Marshal(map[string]any{
 		"parseMode":  "semi-" + format,
@@ -212,10 +211,10 @@ func (s *LlmopsServiceStruct) ImportSemiStruct(providedName string, content []by
 		Tags:     strings.TrimSpace(tags),
 		Size:     int64(len(content)),
 	}
-	if err := global.GVA_DB.Create(asset).Error; err != nil {
-		return nil, fmt.Errorf("[%d]编目入库失败: %w", ErrCodeImportFailed, err)
+	if err := s.repo.CreateDataAsset(s.dbh(), asset); err != nil {
+		return nil, codeWrapf(ErrCodeImportFailed, "编目入库失败", err)
 	}
-	recordAssetEvent(global.GVA_DB, asset.ID, "collect", "semi-"+format+" 导入")
-	recordAssetEvent(global.GVA_DB, asset.ID, "parse", fmt.Sprintf("顶层字段 %d 个", len(fields)))
+	recordAssetEvent(s.dbh(), asset.ID, "collect", "semi-"+format+" 导入")
+	recordAssetEvent(s.dbh(), asset.ID, "parse", fmt.Sprintf("顶层字段 %d 个", len(fields)))
 	return asset, nil
 }

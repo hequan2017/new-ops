@@ -2,13 +2,13 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/llmops/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段 2200-2299）
@@ -63,71 +63,60 @@ func (s *LlmopsServiceStruct) GetAssetList(page, pageSize int, dataType, status,
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 10
 	}
-	db := global.GVA_DB.Model(&model.LlmopsDataAsset{})
+	var f repo.DataAssetFilter
 	if dataType != "" {
 		if !ValidDataType(dataType) {
-			return nil, 0, fmt.Errorf("[%d]不支持的数据类型: %s", ErrCodeAssetTypeBad, dataType)
+			return nil, 0, codeErrf(ErrCodeAssetTypeBad, "不支持的数据类型: %s", dataType)
 		}
-		db = db.Where("data_type = ?", dataType)
+		f.DataType = dataType
 	}
 	if status != "" {
 		if !ValidAssetStatus(status) {
-			return nil, 0, fmt.Errorf("[%d]不支持的状态: %s", ErrCodeAssetTypeBad, status)
+			return nil, 0, codeErrf(ErrCodeAssetTypeBad, "不支持的状态: %s", status)
 		}
-		db = db.Where("status = ?", status)
+		f.Status = status
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + EscapeLike(kw) + "%"
-		db = db.Where("name LIKE ? OR tags LIKE ?", like, like)
+		f.Keyword = "%" + EscapeLike(kw) + "%"
 	}
 	if tag := strings.TrimSpace(tags); tag != "" {
-		db = db.Where("tags LIKE ?", "%"+EscapeLike(tag)+"%")
+		f.Tags = "%" + EscapeLike(tag) + "%"
 	}
-	if categoryId > 0 {
-		db = db.Where("category_id = ?", categoryId)
-	}
-	if bt, et, err := ParseTimeRange(begin, end); err != nil {
-		return nil, 0, err
-	} else {
-		if !bt.IsZero() {
-			db = db.Where("created_at >= ?", bt)
-		}
-		if !et.IsZero() {
-			db = db.Where("created_at <= ?", et)
-		}
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
+	f.CategoryId = categoryId
+	bt, et, err := ParseTimeRange(begin, end)
+	if err != nil {
 		return nil, 0, err
 	}
-	var list []model.LlmopsDataAsset
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	f.BeginAt, f.EndAt = bt, et
+	list, total, err := s.repo.DataAssetPage(s.dbh(), f, (page-1)*pageSize, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询数据资产列表失败", err)
+	}
+	return list, total, nil
 }
 
 // GetAsset 数据资产详情
 func (s *LlmopsServiceStruct) GetAsset(id uint) (*model.LlmopsDataAsset, error) {
-	var asset model.LlmopsDataAsset
-	err := global.GVA_DB.First(&asset, id).Error
+	asset, err := s.repo.FindDataAssetByID(s.dbh(), id)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return nil, fmt.Errorf("[%d]数据资产不存在", ErrCodeAssetNotFound)
+			return nil, codeErr(ErrCodeAssetNotFound, "数据资产不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询数据资产失败", err)
 	}
-	return &asset, nil
+	return asset, nil
 }
 
 // DeleteAsset 数据资产软删除（删除类接口软删除红线；删除记事件流水）
 func (s *LlmopsServiceStruct) DeleteAsset(id uint) error {
-	var asset model.LlmopsDataAsset
-	if err := global.GVA_DB.First(&asset, id).Error; err != nil {
-		return fmt.Errorf("[%d]数据资产不存在", ErrCodeAssetNotFound)
+	asset, err := s.repo.FindDataAssetByID(s.dbh(), id)
+	if err != nil {
+		return codeErr(ErrCodeAssetNotFound, "数据资产不存在")
 	}
-	if err := global.GVA_DB.Delete(&asset).Error; err != nil {
-		return err
+	if err := s.repo.DeleteDataAsset(s.dbh(), asset); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除数据资产失败", err)
 	}
-	recordAssetEvent(global.GVA_DB, id, "delete", "软删除:"+asset.Name)
+	recordAssetEvent(s.dbh(), id, "delete", "软删除:"+asset.Name)
 	return nil
 }
 
@@ -139,34 +128,35 @@ func (s *LlmopsServiceStruct) GetRecycleBin(page, pageSize int) ([]model.LlmopsD
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Unscoped().Model(&model.LlmopsDataAsset{}).Where("deleted_at IS NOT NULL")
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.DataAssetRecycleBinPage(s.dbh(), (page-1)*pageSize, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询回收站失败", err)
 	}
-	var list []model.LlmopsDataAsset
-	err := db.Order("deleted_at desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // RestoreAsset 从回收站恢复（含标签/分类原样）
 func (s *LlmopsServiceStruct) RestoreAsset(id uint) error {
-	var asset model.LlmopsDataAsset
-	if err := global.GVA_DB.Unscoped().Where("id = ? AND deleted_at IS NOT NULL", id).First(&asset).Error; err != nil {
-		return fmt.Errorf("[%d]回收站中不存在该资产", ErrCodeAssetNotFound)
+	asset, err := s.repo.FindDeletedDataAssetByID(s.dbh(), id)
+	if err != nil {
+		return codeErr(ErrCodeAssetNotFound, "回收站中不存在该资产")
 	}
-	return global.GVA_DB.Unscoped().Model(&asset).Update("deleted_at", nil).Error
+	if err := s.repo.RestoreDataAsset(s.dbh(), asset); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "恢复数据资产失败", err)
+	}
+	return nil
 }
 
 // PurgeAsset 彻底清除（回收站硬删；事件流水保留审计）
 func (s *LlmopsServiceStruct) PurgeAsset(id uint) error {
-	var asset model.LlmopsDataAsset
-	if err := global.GVA_DB.Unscoped().Where("id = ? AND deleted_at IS NOT NULL", id).First(&asset).Error; err != nil {
-		return fmt.Errorf("[%d]回收站中不存在该资产（仅已软删可清除）", ErrCodeAssetNotFound)
+	asset, err := s.repo.FindDeletedDataAssetByID(s.dbh(), id)
+	if err != nil {
+		return codeErr(ErrCodeAssetNotFound, "回收站中不存在该资产（仅已软删可清除）")
 	}
-	if err := global.GVA_DB.Unscoped().Delete(&asset).Error; err != nil {
-		return err
+	if err := s.repo.PurgeDataAsset(s.dbh(), asset); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "彻底清除数据资产失败", err)
 	}
-	global.GVA_DB.Where("asset_id = ?", id).Delete(&model.LlmopsQaPair{})
+	// 附随清理（尽力而为）：主写入（资产硬删）已成功，问答对级联失败不回滚主流程
+	_ = s.repo.DeleteQaPairByAssetId(s.dbh(), id)
 	return nil
 }

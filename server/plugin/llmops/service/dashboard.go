@@ -4,11 +4,13 @@
 package service
 
 import (
-	"fmt"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
+	"gorm.io/gorm"
+
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/llmops/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // DashboardStats 看板统计
@@ -55,9 +57,9 @@ func buildTrend(rows []struct {
 }
 
 // countTable 表名计数（跨插件防 import 环）
-func countTable(table string) int64 {
-	var n int64
-	global.GVA_DB.Table(table).Where("deleted_at IS NULL").Count(&n)
+func countTable(db *gorm.DB, table string) int64 {
+	// 看板装饰统计：计数失败按 0 展示，不阻断聚合
+	n, _ := repo.Repo{}.CountTableUnscoped(db, table)
 	return n
 }
 
@@ -77,34 +79,36 @@ func (s *LlmopsServiceStruct) GetDashboard() (*DashboardStats, error) {
 		{&st.Datasets, true, &model.LlmopsDataset{}},
 	}
 	for _, c := range counters {
-		if err := global.GVA_DB.Model(c.key).Count(c.dst).Error; err != nil {
-			return nil, err
+		n, err := s.repo.CountModelRows(s.dbh(), c.key)
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "看板统计失败", err)
 		}
+		*c.dst = n
 	}
-	st.Exams = countTable("exam_exam")
-	st.Operators = countTable("oplib_operator")
+	st.Exams = countTable(s.dbh(), "exam_exam")
+	st.Operators = countTable(s.dbh(), "oplib_operator")
 	// 近 24h 调用量
 	since := time.Now().Add(-24 * time.Hour)
-	if err := global.GVA_DB.Model(&model.LlmopsModelCallLog{}).Where("created_at > ?", since).Count(&st.CallsToday).Error; err != nil {
-		return nil, err
+	callsToday, err := s.repo.CountModelRowsSince(s.dbh(), &model.LlmopsModelCallLog{}, since)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "看板统计失败", err)
 	}
-	if err := global.GVA_DB.Table("llmops_agent_call_log").Where("created_at > ?", since).Count(&st.AgentCallsToday).Error; err != nil {
-		return nil, err
+	st.CallsToday = callsToday
+	agentCallsToday, err := s.repo.CountTableSince(s.dbh(), "llmops_agent_call_log", since)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "看板统计失败", err)
 	}
-	if err := global.GVA_DB.Table("exam_answer_sheet").Where("status = 'submitted' AND deleted_at IS NULL").Count(&st.SheetsSubmitted).Error; err != nil {
-		return nil, err
+	st.AgentCallsToday = agentCallsToday
+	sheetsSubmitted, err := s.repo.CountSubmittedAnswerSheets(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "看板统计失败", err)
 	}
+	st.SheetsSubmitted = sheetsSubmitted
 	// 近 7 日模型调用趋势
-	var rows []struct {
-		Day string
-		Cnt int64
-	}
 	weekAgo := time.Now().AddDate(0, 0, -6)
-	if err := global.GVA_DB.Model(&model.LlmopsModelCallLog{}).
-		Select(fmt.Sprintf("DATE(created_at) as day, COUNT(*) as cnt")).
-		Where("created_at > ?", weekAgo).
-		Group("DATE(created_at)").Find(&rows).Error; err != nil {
-		return nil, err
+	rows, err := s.repo.ModelCallLogDayCounts(s.dbh(), weekAgo)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "看板统计失败", err)
 	}
 	st.Trend = buildTrend(rows, 7)
 	return st, nil

@@ -16,9 +16,9 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/asset/crypto"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -70,11 +70,11 @@ func BuildDSN(in *DataSourceIn) string {
 // openDS 打开数据源连接（调用方负责 Close）
 func openDS(in *DataSourceIn) (*sql.DB, error) {
 	if !ValidSourceType(in.Type) {
-		return nil, fmt.Errorf("[%d]不支持的数据源类型: %s", ErrCodeDsTypeBad, in.Type)
+		return nil, codeErrf(ErrCodeDsTypeBad, "不支持的数据源类型: %s", in.Type)
 	}
 	db, err := sql.Open(driverName(in.Type), BuildDSN(in))
 	if err != nil {
-		return nil, fmt.Errorf("[%d]连接失败: %w", ErrCodeDsConnFail, err)
+		return nil, codeWrapf(ErrCodeDsConnFail, "连接失败", err)
 	}
 	return db, nil
 }
@@ -89,25 +89,23 @@ func driverName(t string) string {
 // SaveDataSource 新建/更新数据源（密码留空表示不改；名称唯一校验）
 func (s *LlmopsServiceStruct) SaveDataSource(in *DataSourceIn) (*model.LlmopsDataSource, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidSourceType(in.Type) {
-		return nil, fmt.Errorf("[%d]名称必填且类型须为 mysql/postgres", ErrCodeDsTypeBad)
+		return nil, codeErr(ErrCodeDsTypeBad, "名称必填且类型须为 mysql/postgres")
 	}
 	if in.Host == "" || in.Port <= 0 || in.Port > 65535 {
-		return nil, fmt.Errorf("[%d]主机/端口非法", ErrCodeDsTypeBad)
+		return nil, codeErr(ErrCodeDsTypeBad, "主机/端口非法")
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsDataSource{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountDataSourceByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "统计数据源重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]数据源名称已存在", ErrCodeDsNameDup)
+		return nil, codeErr(ErrCodeDsNameDup, "数据源名称已存在")
 	}
 
 	if in.ID > 0 {
-		var ds model.LlmopsDataSource
-		if err := global.GVA_DB.First(&ds, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]数据源不存在", ErrCodeDsNotFound)
+		ds, err := s.repo.FindDataSourceByID(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeDsNotFound, "数据源不存在")
 		}
 		updates := map[string]any{
 			"name": in.Name, "type": in.Type, "host": in.Host, "port": in.Port,
@@ -120,13 +118,13 @@ func (s *LlmopsServiceStruct) SaveDataSource(in *DataSourceIn) (*model.LlmopsDat
 			}
 			updates["password_enc"] = enc
 		}
-		if err := global.GVA_DB.Model(&ds).Updates(updates).Error; err != nil {
-			return nil, err
+		if err := s.repo.UpdateDataSourceColumns(s.dbh(), ds, updates); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新数据源失败", err)
 		}
-		return &ds, nil
+		return ds, nil
 	}
 	if in.Password == "" {
-		return nil, fmt.Errorf("[%d]新建数据源必须提供密码", ErrCodeDsTypeBad)
+		return nil, codeErr(ErrCodeDsTypeBad, "新建数据源必须提供密码")
 	}
 	enc, err := crypto.Encrypt(in.Password)
 	if err != nil {
@@ -136,39 +134,41 @@ func (s *LlmopsServiceStruct) SaveDataSource(in *DataSourceIn) (*model.LlmopsDat
 		Name: in.Name, Type: in.Type, Host: in.Host, Port: in.Port,
 		Database: in.Database, User: in.User, PasswordEnc: enc, Notes: in.Notes,
 	}
-	if err := global.GVA_DB.Create(ds).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateDataSource(s.dbh(), ds); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建数据源失败", err)
 	}
 	return ds, nil
 }
 
 // GetDataSources 数据源列表（密码不回显）
 func (s *LlmopsServiceStruct) GetDataSources() ([]model.LlmopsDataSource, error) {
-	var list []model.LlmopsDataSource
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.DataSourceList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询数据源列表失败", err)
+	}
+	return list, nil
 }
 
 // DeleteDataSource 数据源删除（软删除）
 func (s *LlmopsServiceStruct) DeleteDataSource(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsDataSource{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteDataSource(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除数据源失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]数据源不存在", ErrCodeDsNotFound)
+	if rows == 0 {
+		return codeErr(ErrCodeDsNotFound, "数据源不存在")
 	}
 	return nil
 }
 
 // loadSourceWithPassword 取数据源并解密密码（即用即弃）
 func (s *LlmopsServiceStruct) loadSourceWithPassword(id uint) (*DataSourceIn, error) {
-	var ds model.LlmopsDataSource
-	if err := global.GVA_DB.First(&ds, id).Error; err != nil {
+	ds, err := s.repo.FindDataSourceByID(s.dbh(), id)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return nil, fmt.Errorf("[%d]数据源不存在", ErrCodeDsNotFound)
+			return nil, codeErr(ErrCodeDsNotFound, "数据源不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询数据源失败", err)
 	}
 	pwd, err := crypto.Decrypt(ds.PasswordEnc)
 	if err != nil {
@@ -190,7 +190,7 @@ func pingDB(in *DataSourceIn) error {
 	ctx, cancel := context.WithTimeout(context.Background(), dsConnTimeout)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
-		return fmt.Errorf("[%d]连接失败: %w", ErrCodeDsConnFail, err)
+		return codeWrapf(ErrCodeDsConnFail, "连接失败", err)
 	}
 	return nil
 }
@@ -229,7 +229,7 @@ func (s *LlmopsServiceStruct) ListDataSourceTables(id uint) ([]string, error) {
 	}
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]库表清单查询失败: %w", ErrCodeDsConnFail, err)
+		return nil, codeWrapf(ErrCodeDsConnFail, "库表清单查询失败", err)
 	}
 	defer rows.Close()
 	tables := make([]string, 0, 64)
@@ -246,7 +246,7 @@ func (s *LlmopsServiceStruct) ListDataSourceTables(id uint) ([]string, error) {
 // PreviewDataSourceTable 采样预览（默认 20 行，上限 100；列名+行数据）
 func (s *LlmopsServiceStruct) PreviewDataSourceTable(id uint, table string, limit int) (columns []string, rowsOut [][]string, err error) {
 	if !ValidTableName(table) {
-		return nil, nil, fmt.Errorf("[%d]表名非法（仅允许字母/数字/下划线）", ErrCodeDsTableBad)
+		return nil, nil, codeErr(ErrCodeDsTableBad, "表名非法（仅允许字母/数字/下划线）")
 	}
 	if limit <= 0 || limit > dsPreviewMaxRows {
 		limit = 20
@@ -270,7 +270,7 @@ func (s *LlmopsServiceStruct) PreviewDataSourceTable(id uint, table string, limi
 	}
 	rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT * FROM %s LIMIT %d", quoted, limit))
 	if err != nil {
-		return nil, nil, fmt.Errorf("[%d]采样查询失败: %w", ErrCodeDsConnFail, err)
+		return nil, nil, codeWrapf(ErrCodeDsConnFail, "采样查询失败", err)
 	}
 	defer rows.Close()
 	columns, err = rows.Columns()

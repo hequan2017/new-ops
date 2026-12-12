@@ -8,8 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 数据集行校验错误报告上限
@@ -83,18 +82,18 @@ func ValidateDatasetRows(content, purpose string) (int, []DatasetRowError) {
 
 // ImportDatasetContent 导入内容（校验→仅有效行重写入库）
 func (s *LlmopsServiceStruct) ImportDatasetContent(id uint, content, purpose string) (int, []DatasetRowError, error) {
-	var d model.LlmopsDataset
-	if err := global.GVA_DB.First(&d, id).Error; err != nil {
-		return 0, nil, fmt.Errorf("[%d]数据集不存在", ErrCodeDatasetBad)
+	d, err := s.repo.FindDatasetByID(s.dbh(), id)
+	if err != nil {
+		return 0, nil, codeErr(ErrCodeDatasetBad, "数据集不存在")
 	}
 	if purpose == "" {
 		purpose = d.Purpose
 	}
 	if !ValidDatasetPurpose(purpose) {
-		return 0, nil, fmt.Errorf("[%d]用途非法: %s", ErrCodeDatasetBad, purpose)
+		return 0, nil, codeErrf(ErrCodeDatasetBad, "用途非法: %s", purpose)
 	}
 	if d.Format == "csv" {
-		return 0, nil, fmt.Errorf("[%d]逐行校验仅支持 jsonl 格式", ErrCodeDatasetBad)
+		return 0, nil, codeErr(ErrCodeDatasetBad, "逐行校验仅支持 jsonl 格式")
 	}
 	valid, errs := ValidateDatasetRows(content, purpose)
 	if valid == 0 {
@@ -102,7 +101,7 @@ func (s *LlmopsServiceStruct) ImportDatasetContent(id uint, content, purpose str
 		if len(errs) > 0 {
 			reason = fmt.Sprintf("无有效样本（首错第 %d 行: %s）", errs[0].Line, errs[0].Reason)
 		}
-		return 0, errs, fmt.Errorf("[%d]%s", ErrCodeDatasetBad, reason)
+		return 0, errs, codeErr(ErrCodeDatasetBad, reason)
 	}
 	// 重写：仅有效行
 	var kept []string
@@ -123,22 +122,22 @@ func (s *LlmopsServiceStruct) ImportDatasetContent(id uint, content, purpose str
 		}
 	}
 	newContent := strings.Join(kept, "\n")
-	if err := global.GVA_DB.Model(&d).Updates(map[string]any{
+	if err := s.repo.UpdateDatasetColumns(s.dbh(), d, map[string]any{
 		"content": newContent, "sample_count": valid, "purpose": purpose,
-	}).Error; err != nil {
-		return 0, errs, err
+	}); err != nil {
+		return 0, errs, errx.Wrap(ErrCodeLlmopsStore, "写入数据集内容失败", err)
 	}
 	return valid, errs, nil
 }
 
 // ExportDataset 导出内容（下载面）
 func (s *LlmopsServiceStruct) ExportDataset(id uint) (string, string, error) {
-	var d model.LlmopsDataset
-	if err := global.GVA_DB.First(&d, id).Error; err != nil {
-		return "", "", fmt.Errorf("[%d]数据集不存在", ErrCodeDatasetBad)
+	d, err := s.repo.FindDatasetByID(s.dbh(), id)
+	if err != nil {
+		return "", "", codeErr(ErrCodeDatasetBad, "数据集不存在")
 	}
 	if strings.TrimSpace(d.Content) == "" {
-		return "", "", fmt.Errorf("[%d]数据集内容为空", ErrCodeDatasetBad)
+		return "", "", codeErr(ErrCodeDatasetBad, "数据集内容为空")
 	}
 	filename := fmt.Sprintf("%s-%s.%s", d.Name, d.Version, d.Format)
 	return d.Content, filename, nil

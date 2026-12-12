@@ -63,7 +63,7 @@ func gatewayEndpoint(baseUrl, path string) string {
 // buildChatPayload 组装 chat/completions 请求体（opts 透传 temperature/max_tokens 等）
 func buildChatPayload(modelName string, messages []ChatMessage, opts map[string]any) (map[string]any, error) {
 	if len(messages) == 0 {
-		return nil, fmt.Errorf("[%d]消息不能为空", ErrCodeGatewayCall)
+		return nil, codeErr(ErrCodeGatewayCall, "消息不能为空")
 	}
 	payload := map[string]any{
 		"model":    modelName,
@@ -82,11 +82,11 @@ func buildChatPayload(modelName string, messages []ChatMessage, opts map[string]
 func gatewayPost(ctx context.Context, client *http.Client, endpoint, apiKey string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]请求体序列化失败: %w", ErrCodeGatewayCall, err)
+		return nil, codeWrapf(ErrCodeGatewayCall, "请求体序列化失败", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("[%d]请求构造失败: %w", ErrCodeGatewayCall, err)
+		return nil, codeWrapf(ErrCodeGatewayCall, "请求构造失败", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
@@ -94,15 +94,15 @@ func gatewayPost(ctx context.Context, client *http.Client, endpoint, apiKey stri
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]网关调用失败: %w", ErrCodeGatewayCall, err)
+		return nil, codeWrapf(ErrCodeGatewayCall, "网关调用失败", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, fmt.Errorf("[%d]网关响应读取失败: %w", ErrCodeGatewayCall, err)
+		return nil, codeWrapf(ErrCodeGatewayCall, "网关响应读取失败", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("[%d]网关调用失败: HTTP %d %s", ErrCodeGatewayCall, resp.StatusCode, truncateSample(string(data)))
+		return nil, codeErrf(ErrCodeGatewayCall, "网关调用失败: HTTP %d %s", resp.StatusCode, truncateSample(string(data)))
 	}
 	return data, nil
 }
@@ -120,10 +120,10 @@ func parseChatResponse(data []byte) (string, *ChatUsage, error) {
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return "", nil, fmt.Errorf("[%d]响应解析失败: %w", ErrCodeGatewayParse, err)
+		return "", nil, codeWrapf(ErrCodeGatewayParse, "响应解析失败", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return "", nil, fmt.Errorf("[%d]响应解析失败: choices 为空", ErrCodeGatewayParse)
+		return "", nil, codeErr(ErrCodeGatewayParse, "响应解析失败: choices 为空")
 	}
 	usage := &ChatUsage{}
 	if parsed.Usage != nil {
@@ -143,10 +143,10 @@ func parseEmbeddingsResponse(data []byte) ([][]float64, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, fmt.Errorf("[%d]响应解析失败: %w", ErrCodeGatewayParse, err)
+		return nil, codeWrapf(ErrCodeGatewayParse, "响应解析失败", err)
 	}
 	if len(parsed.Data) == 0 {
-		return nil, fmt.Errorf("[%d]响应解析失败: data 为空", ErrCodeGatewayParse)
+		return nil, codeErr(ErrCodeGatewayParse, "响应解析失败: data 为空")
 	}
 	out := make([][]float64, len(parsed.Data))
 	for _, d := range parsed.Data {
@@ -164,10 +164,10 @@ func (s *LlmopsServiceStruct) loadModelFor(modelID uint, capability string) (*mo
 		return nil, "", err
 	}
 	if m.Status != "enabled" {
-		return nil, "", fmt.Errorf("[%d]模型 %s 未启用", ErrCodeGatewayCap, m.Name)
+		return nil, "", codeErrf(ErrCodeGatewayCap, "模型 %s 未启用", m.Name)
 	}
 	if !modelHasCapability(m, capability) {
-		return nil, "", fmt.Errorf("[%d]模型 %s 不具备 %s 能力", ErrCodeGatewayCap, m.Name, capability)
+		return nil, "", codeErrf(ErrCodeGatewayCap, "模型 %s 不具备 %s 能力", m.Name, capability)
 	}
 	apiKey, err := crypto.Decrypt(m.ApiKeyEnc)
 	if err != nil {
@@ -196,7 +196,7 @@ func (s *LlmopsServiceStruct) ChatCompletion(ctx context.Context, modelID uint, 
 // Embeddings 向量化调用
 func (s *LlmopsServiceStruct) Embeddings(ctx context.Context, modelID uint, input []string) ([][]float64, error) {
 	if len(input) == 0 {
-		return nil, fmt.Errorf("[%d]输入不能为空", ErrCodeGatewayCall)
+		return nil, codeErr(ErrCodeGatewayCall, "输入不能为空")
 	}
 	m, apiKey, err := s.loadModelFor(modelID, "embed")
 	if err != nil {
