@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -154,21 +154,22 @@ func ticketStatsCSV(st *TicketStats) string {
 
 // GetEduTicketStats 工单统计聚合
 func (s *EduadminService) GetEduTicketStats() (*TicketStats, error) {
-	var tickets []model.EduTicket
-	if err := global.GVA_DB.Order("id ASC").Limit(5000).Find(&tickets).Error; err != nil {
-		return nil, err
+	db := s.dbh()
+	tickets, err := s.repo.EduTicketListForStats(db, 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询工单失败", err)
 	}
-	var urges []model.EduTicketUrge
-	if err := global.GVA_DB.Limit(5000).Find(&urges).Error; err != nil {
-		return nil, err
+	urges, err := s.repo.EduTicketUrgeListForStats(db, 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询督办记录失败", err)
 	}
-	var reviews []model.EduTicketReview
-	if err := global.GVA_DB.Limit(5000).Find(&reviews).Error; err != nil {
-		return nil, err
+	reviews, err := s.repo.EduTicketReviewListForStats(db, 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询评价记录失败", err)
 	}
-	var logs []model.EduDispatchLog
-	if err := global.GVA_DB.Limit(5000).Find(&logs).Error; err != nil {
-		return nil, err
+	logs, err := s.repo.EduDispatchLogListForStats(db, 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询分派记录失败", err)
 	}
 	return ticketStats(tickets, urges, reviews, logs), nil
 }

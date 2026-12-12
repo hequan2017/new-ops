@@ -4,12 +4,11 @@
 package service
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -75,21 +74,17 @@ func rankPolicies(list []model.EduPolicy, query string) []policyHit {
 // SearchEduPolicies 知识库检索（域过滤 + bigram 打分）
 func (s *EduadminService) SearchEduPolicies(query, domain string, topK int) ([]policyHit, error) {
 	if strings.TrimSpace(query) == "" {
-		return nil, fmt.Errorf("[%d]检索词必填", ErrCodeEduPolicyParam)
+		return nil, errx.New(ErrCodeEduPolicyParam, "检索词必填")
 	}
 	if domain != "" && !ValidEduPolicyDomain(domain) {
-		return nil, fmt.Errorf("[%d]域须为人事/财务/资产/后勤/决策/跨校", ErrCodeEduPolicyParam)
+		return nil, errx.New(ErrCodeEduPolicyParam, "域须为人事/财务/资产/后勤/决策/跨校")
 	}
 	if topK < 1 || topK > 50 {
 		topK = 5
 	}
-	db := global.GVA_DB.Model(&model.EduPolicy{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
-	}
-	var list []model.EduPolicy
-	if err := db.Limit(2000).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.EduPolicySearchList(s.dbh(), domain)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询知识库条目失败", err)
 	}
 	hits := rankPolicies(list, query)
 	if len(hits) > topK {
@@ -101,32 +96,34 @@ func (s *EduadminService) SearchEduPolicies(query, domain string, topK int) ([]p
 // SaveEduPolicy 新建/更新条目
 func (s *EduadminService) SaveEduPolicy(in *model.EduPolicy) (*model.EduPolicy, error) {
 	if strings.TrimSpace(in.Title) == "" || !ValidEduPolicyDomain(in.Domain) {
-		return nil, fmt.Errorf("[%d]标题必填且域须在白名单内", ErrCodeEduPolicyParam)
+		return nil, errx.New(ErrCodeEduPolicyParam, "标题必填且域须在白名单内")
 	}
 	if in.ID > 0 {
-		var exist model.EduPolicy
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]条目不存在", ErrCodeEduPolicyNotFound)
+		exist, err := s.repo.FindEduPolicy(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduPolicyNotFound, "条目不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduPolicyColumns(s.dbh(), exist, map[string]any{
 			"domain": in.Domain, "title": in.Title, "content": in.Content, "tags": in.Tags,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新知识库条目失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduPolicy(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建知识库条目失败", err)
 	}
 	return in, nil
 }
 
 // DeleteEduPolicy 删除条目（软删除）
 func (s *EduadminService) DeleteEduPolicy(id uint) error {
-	res := global.GVA_DB.Delete(&model.EduPolicy{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteEduPolicy(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeEduStore, "删除知识库条目失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]条目不存在", ErrCodeEduPolicyNotFound)
+	if rows == 0 {
+		return errx.New(ErrCodeEduPolicyNotFound, "条目不存在")
 	}
 	return nil
 }
@@ -134,7 +131,7 @@ func (s *EduadminService) DeleteEduPolicy(id uint) error {
 // GetEduPolicies 条目列表（域过滤，倒序分页）
 func (s *EduadminService) GetEduPolicies(domain string, page, pageSize int) ([]model.EduPolicy, int64, error) {
 	if domain != "" && !ValidEduPolicyDomain(domain) {
-		return nil, 0, fmt.Errorf("[%d]域须为人事/财务/资产/后勤/决策/跨校", ErrCodeEduPolicyParam)
+		return nil, 0, errx.New(ErrCodeEduPolicyParam, "域须为人事/财务/资产/后勤/决策/跨校")
 	}
 	if page < 1 {
 		page = 1
@@ -142,15 +139,9 @@ func (s *EduadminService) GetEduPolicies(domain string, page, pageSize int) ([]m
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduPolicy{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
+	list, total, err := s.repo.EduPolicyPage(s.dbh(), domain, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询知识库条目失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduPolicy
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

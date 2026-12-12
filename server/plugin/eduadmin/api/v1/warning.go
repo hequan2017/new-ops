@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduRunIndex 保存指标
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduRunIndex(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduRunIndex(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -47,7 +48,7 @@ func (a *EduadminApi) GetEduRunIndexes(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, err := service.EduadminApp.GetEduRunIndexes(year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -63,7 +64,7 @@ func (a *EduadminApi) GetEduRunIndexes(c *gin.Context) {
 func (a *EduadminApi) ScanEduRunWarning(c *gin.Context) {
 	alerts, report, err := service.EduadminApp.ScanEduRunWarning()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"alerts": alerts, "report": report}, "扫描完成", c)
@@ -81,7 +82,7 @@ func (a *EduadminApi) GetEduRunAlerts(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, err := service.EduadminApp.GetEduRunAlerts(year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

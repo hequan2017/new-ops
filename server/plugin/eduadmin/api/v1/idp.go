@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduIdpAdapter 保存适配器
@@ -27,7 +28,7 @@ func (a *EduadminApi) SaveEduIdpAdapter(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduIdpAdapter(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -43,7 +44,7 @@ func (a *EduadminApi) SaveEduIdpAdapter(c *gin.Context) {
 func (a *EduadminApi) GetEduIdpAdapters(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduIdpAdapters()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -72,7 +73,7 @@ func (a *EduadminApi) BuildEduIdpRedirect(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.BuildEduIdpRedirect(in.School, in.State)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"redirectUrl": out}, "组装成功", c)
@@ -89,7 +90,7 @@ func (a *EduadminApi) BuildEduIdpRedirect(c *gin.Context) {
 func (a *EduadminApi) EduIdpUserSync(c *gin.Context) {
 	out, err := service.EduadminApp.RunEduIdpUserSync(c.Query("school"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "执行完成", c)

@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -56,16 +56,16 @@ func matchDispatchRule(rules []model.EduDispatchRule, content string) *dispatchC
 
 // AutoDispatchEduTicket 自动分派（零命中留待派池）
 func (s *EduadminService) AutoDispatchEduTicket(ticketId uint) (*model.EduDispatchLog, error) {
-	var ticket model.EduTicket
-	if err := global.GVA_DB.First(&ticket, ticketId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeEduDispatchNotFound)
+	ticket, err := s.repo.FindEduTicket(s.dbh(), ticketId)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduDispatchNotFound, "工单不存在")
 	}
 	if ticket.Status != "受理" {
-		return nil, fmt.Errorf("[%d]仅受理态工单可分派，当前 %s", ErrCodeEduDispatchParam, ticket.Status)
+		return nil, errx.New(ErrCodeEduDispatchParam, fmt.Sprintf("仅受理态工单可分派，当前 %s", ticket.Status))
 	}
-	var rules []model.EduDispatchRule
-	if err := global.GVA_DB.Order("priority DESC").Limit(200).Find(&rules).Error; err != nil {
-		return nil, err
+	rules, err := s.repo.EduDispatchRuleList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询分派规则失败", err)
 	}
 	cand := matchDispatchRule(rules, ticket.Content+" "+ticket.DemandType)
 	log := &model.EduDispatchLog{TicketId: ticketId, Auto: true}
@@ -73,19 +73,19 @@ func (s *EduadminService) AutoDispatchEduTicket(ticketId uint) (*model.EduDispat
 		log.RuleId = 0
 		log.Dept = ""
 		log.Reason = "零命中，留待派池人工兜底"
-		if err := global.GVA_DB.Create(log).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduDispatchLog(s.dbh(), log); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "落库分派记录失败", err)
 		}
 		return log, nil
 	}
 	log.RuleId = cand.Rule.ID
 	log.Dept = cand.Rule.Dept
 	log.Reason = fmt.Sprintf("命中 %d 个关键词（%s），优先级 %d", cand.Hits, cand.Rule.Keywords, cand.Rule.Priority)
-	if err := global.GVA_DB.Create(log).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduDispatchLog(s.dbh(), log); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库分派记录失败", err)
 	}
-	if err := global.GVA_DB.Model(&ticket).Update("status", "分派").Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateEduTicketStatus(s.dbh(), ticket, "分派"); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新工单状态失败", err)
 	}
 	return log, nil
 }
@@ -93,24 +93,24 @@ func (s *EduadminService) AutoDispatchEduTicket(ticketId uint) (*model.EduDispat
 // ManualDispatchEduTicket 人工兜底分派
 func (s *EduadminService) ManualDispatchEduTicket(ticketId uint, dept string) (*model.EduDispatchLog, error) {
 	if strings.TrimSpace(dept) == "" {
-		return nil, fmt.Errorf("[%d]承办部门必填", ErrCodeEduDispatchParam)
+		return nil, errx.New(ErrCodeEduDispatchParam, "承办部门必填")
 	}
-	var ticket model.EduTicket
-	if err := global.GVA_DB.First(&ticket, ticketId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeEduDispatchNotFound)
+	ticket, err := s.repo.FindEduTicket(s.dbh(), ticketId)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduDispatchNotFound, "工单不存在")
 	}
 	if ticket.Status != "受理" {
-		return nil, fmt.Errorf("[%d]仅受理态工单可分派，当前 %s", ErrCodeEduDispatchParam, ticket.Status)
+		return nil, errx.New(ErrCodeEduDispatchParam, fmt.Sprintf("仅受理态工单可分派，当前 %s", ticket.Status))
 	}
 	log := &model.EduDispatchLog{
 		TicketId: ticketId, RuleId: 0, Dept: dept, Auto: false,
 		Reason: "待派池人工兜底分派",
 	}
-	if err := global.GVA_DB.Create(log).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduDispatchLog(s.dbh(), log); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库分派记录失败", err)
 	}
-	if err := global.GVA_DB.Model(&ticket).Update("status", "分派").Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateEduTicketStatus(s.dbh(), ticket, "分派"); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新工单状态失败", err)
 	}
 	return log, nil
 }
@@ -123,14 +123,11 @@ func (s *EduadminService) GetEduPendingTickets(page, pageSize int) ([]model.EduT
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduTicket{}).Where("status = ?", "受理")
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.EduPendingTicketList(s.dbh(), page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询待派工单失败", err)
 	}
-	var list []model.EduTicket
-	err := db.Order("id ASC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // GetEduDispatchLogs 分派记录（工单过滤，倒序分页）
@@ -141,36 +138,32 @@ func (s *EduadminService) GetEduDispatchLogs(ticketId uint, page, pageSize int) 
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduDispatchLog{})
-	if ticketId > 0 {
-		db = db.Where("ticket_id = ?", ticketId)
+	list, total, err := s.repo.EduDispatchLogList(s.dbh(), ticketId, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询分派记录失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduDispatchLog
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // SaveEduDispatchRule 新建/更新规则
 func (s *EduadminService) SaveEduDispatchRule(in *model.EduDispatchRule) (*model.EduDispatchRule, error) {
 	if strings.TrimSpace(in.Keywords) == "" || strings.TrimSpace(in.Dept) == "" {
-		return nil, fmt.Errorf("[%d]关键词与承办部门必填", ErrCodeEduDispatchParam)
+		return nil, errx.New(ErrCodeEduDispatchParam, "关键词与承办部门必填")
 	}
 	if in.ID > 0 {
-		var exist model.EduDispatchRule
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]规则不存在", ErrCodeEduDispatchNotFound)
+		exist, err := s.repo.FindEduDispatchRule(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduDispatchNotFound, "规则不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduDispatchRuleColumns(s.dbh(), exist, map[string]any{
 			"keywords": in.Keywords, "dept": in.Dept, "priority": in.Priority,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新分派规则失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduDispatchRule(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库分派规则失败", err)
 	}
 	return in, nil
 }

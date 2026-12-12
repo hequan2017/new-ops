@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduBudget 保存预算
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduBudget(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduBudget(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -47,7 +48,7 @@ func (a *EduadminApi) GetEduBudgets(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, err := service.EduadminApp.GetEduBudgets(year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -64,7 +65,7 @@ func (a *EduadminApi) GetEduBudgets(c *gin.Context) {
 func (a *EduadminApi) AnalyzeEduBudget(c *gin.Context) {
 	out, err := service.EduadminApp.AnalyzeEduBudget(c.Query("dept"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "分析完成", c)
@@ -82,7 +83,7 @@ func (a *EduadminApi) SuggestEduBudget(c *gin.Context) {
 	total, _ := strconv.ParseFloat(c.Query("total"), 64)
 	out, err := service.EduadminApp.SuggestEduBudget(total)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "建议完成", c)
@@ -111,7 +112,7 @@ func (a *EduadminApi) CompareEduBudgetPlans(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.CompareEduBudgetPlans(toDeptAmounts(in.PlanA), toDeptAmounts(in.PlanB))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "对比完成", c)

@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // reviewReq 评价请求
@@ -35,7 +36,7 @@ func (a *EduadminApi) ReviewEduTicket(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.ReviewEduTicket(in.TicketId, in.Score, in.Comment)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "评价成功", c)
@@ -53,7 +54,7 @@ func (a *EduadminApi) ArchiveEduTicket(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	out, err := service.EduadminApp.ArchiveEduTicket(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "归档成功", c)
@@ -74,7 +75,7 @@ func (a *EduadminApi) GetEduTicketReviews(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduTicketReviews(c.Query("score"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

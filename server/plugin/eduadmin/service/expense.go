@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -56,20 +56,23 @@ func auditInvoice(in *model.EduInvoice) auditResult {
 	return auditResult{Pass: len(reasons) == 0, Reasons: reasons}
 }
 
-// dupCheck 重复报销检测（库内比对）
-func dupCheck(in *model.EduInvoice) (string, bool) {
-	var count int64
-	global.GVA_DB.Model(&model.EduInvoice{}).Where("invoice_no = ?", in.InvoiceNo).Count(&count)
-	if count > 0 {
-		return "发票号已存在（重复报销）", true
+// dupCheck 重复报销检测（库内比对；计数失败按存储类错误上抛，避免误判为无重复）
+func (s *EduadminService) dupCheck(in *model.EduInvoice) (string, bool, error) {
+	count, err := s.repo.EduInvoiceCountByNo(s.dbh(), in.InvoiceNo)
+	if err != nil {
+		return "", false, errx.Wrap(ErrCodeEduStore, "重复报销检测失败", err)
 	}
-	global.GVA_DB.Model(&model.EduInvoice{}).Where(
-		"applicant = ? AND amount = ? AND invoice_date = ? AND status <> ?",
-		in.Applicant, in.Amount, in.InvoiceDate, "驳回").Count(&count)
 	if count > 0 {
-		return "同人同金额同日期已报销", true
+		return "发票号已存在（重复报销）", true, nil
 	}
-	return "", false
+	count, err = s.repo.EduInvoiceCountSamePersonDay(s.dbh(), in.Applicant, in.Amount, in.InvoiceDate)
+	if err != nil {
+		return "", false, errx.Wrap(ErrCodeEduStore, "重复报销检测失败", err)
+	}
+	if count > 0 {
+		return "同人同金额同日期已报销", true, nil
+	}
+	return "", false, nil
 }
 
 // SubmitEduExpense 提交报销（登记+自动规则审核）
@@ -77,50 +80,58 @@ func (s *EduadminService) SubmitEduExpense(in *model.EduInvoice) (*model.EduInvo
 	in.Status = "提交"
 	in.RejectReason = ""
 	if res := auditInvoice(in); !res.Pass {
-		return nil, fmt.Errorf("[%d]%s", ErrCodeEduExpenseParam, strings.Join(res.Reasons, "；"))
+		return nil, errx.New(ErrCodeEduExpenseParam, strings.Join(res.Reasons, "；"))
 	}
-	if reason, dup := dupCheck(in); dup {
+	reason, dup, err := s.dupCheck(in)
+	if err != nil {
+		return nil, err
+	}
+	if dup {
 		in.Status = "驳回"
 		in.RejectReason = reason
-		if err := global.GVA_DB.Create(in).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduInvoice(s.dbh(), in); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "落库报销单失败", err)
 		}
 		return in, nil
 	}
 	in.Status = "审核中"
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduInvoice(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库报销单失败", err)
 	}
 	return in, nil
 }
 
 // PayEduExpense 支付（审核中→支付）
 func (s *EduadminService) PayEduExpense(id uint) (*model.EduInvoice, error) {
-	var inv model.EduInvoice
-	if err := global.GVA_DB.First(&inv, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]报销单不存在", ErrCodeEduExpenseNotFound)
+	inv, err := s.repo.FindEduInvoice(s.dbh(), id)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduExpenseNotFound, "报销单不存在")
 	}
 	if inv.Status != "审核中" {
-		return nil, fmt.Errorf("[%d]仅审核中单据可支付，当前 %s", ErrCodeEduExpenseParam, inv.Status)
+		return nil, errx.New(ErrCodeEduExpenseParam, fmt.Sprintf("仅审核中单据可支付，当前 %s", inv.Status))
 	}
-	err := global.GVA_DB.Model(&inv).Update("status", "支付").Error
-	return &inv, err
+	if err := s.repo.UpdateEduInvoiceColumns(s.dbh(), inv, map[string]any{"status": "支付"}); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新报销单状态失败", err)
+	}
+	return inv, nil
 }
 
 // RejectEduExpense 人工驳回（审核中→驳回）
 func (s *EduadminService) RejectEduExpense(id uint, reason string) (*model.EduInvoice, error) {
 	if strings.TrimSpace(reason) == "" {
-		return nil, fmt.Errorf("[%d]驳回原因必填", ErrCodeEduExpenseParam)
+		return nil, errx.New(ErrCodeEduExpenseParam, "驳回原因必填")
 	}
-	var inv model.EduInvoice
-	if err := global.GVA_DB.First(&inv, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]报销单不存在", ErrCodeEduExpenseNotFound)
+	inv, err := s.repo.FindEduInvoice(s.dbh(), id)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduExpenseNotFound, "报销单不存在")
 	}
 	if inv.Status != "审核中" {
-		return nil, fmt.Errorf("[%d]仅审核中单据可驳回，当前 %s", ErrCodeEduExpenseParam, inv.Status)
+		return nil, errx.New(ErrCodeEduExpenseParam, fmt.Sprintf("仅审核中单据可驳回，当前 %s", inv.Status))
 	}
-	err := global.GVA_DB.Model(&inv).Updates(map[string]any{"status": "驳回", "reject_reason": reason}).Error
-	return &inv, err
+	if err := s.repo.UpdateEduInvoiceColumns(s.dbh(), inv, map[string]any{"status": "驳回", "reject_reason": reason}); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新报销单状态失败", err)
+	}
+	return inv, nil
 }
 
 // GetEduInvoices 报销列表（状态/部门过滤，倒序分页）
@@ -133,7 +144,7 @@ func (s *EduadminService) GetEduInvoices(status, dept string, page, pageSize int
 			}
 		}
 		if !valid {
-			return nil, 0, fmt.Errorf("[%d]状态须为 提交/审核中/支付/驳回", ErrCodeEduExpenseParam)
+			return nil, 0, errx.New(ErrCodeEduExpenseParam, "状态须为 提交/审核中/支付/驳回")
 		}
 	}
 	if page < 1 {
@@ -142,18 +153,9 @@ func (s *EduadminService) GetEduInvoices(status, dept string, page, pageSize int
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduInvoice{})
-	if status != "" {
-		db = db.Where("status = ?", status)
+	list, total, err := s.repo.EduInvoiceList(s.dbh(), status, dept, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询报销单失败", err)
 	}
-	if dept != "" {
-		db = db.Where("dept LIKE ?", "%"+dept+"%")
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduInvoice
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

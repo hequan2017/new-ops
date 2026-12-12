@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduPolicy 保存知识库条目
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduPolicy(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduPolicy(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -50,7 +51,7 @@ func (a *EduadminApi) DeleteEduPolicy(c *gin.Context) {
 		return
 	}
 	if err := service.EduadminApp.DeleteEduPolicy(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -71,7 +72,7 @@ func (a *EduadminApi) GetEduPolicies(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduPolicies(c.Query("domain"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -91,7 +92,7 @@ func (a *EduadminApi) SearchEduPolicies(c *gin.Context) {
 	topK, _ := strconv.Atoi(c.DefaultQuery("topK", "5"))
 	hits, err := service.EduadminApp.SearchEduPolicies(c.Query("query"), c.Query("domain"), topK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(hits, "检索成功", c)

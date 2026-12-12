@@ -9,8 +9,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -29,7 +29,7 @@ var PerfWeights = map[string][3]float64{
 func perfTotal(rec model.EduPerfRecord) (float64, error) {
 	w, ok := PerfWeights[rec.StaffType]
 	if !ok {
-		return 0, fmt.Errorf("[%d]人员类型须为 教师/行政", ErrCodeEduPerfParam)
+		return 0, errx.New(ErrCodeEduPerfParam, "人员类型须为 教师/行政")
 	}
 	teachFactor := math.Min(1, rec.TeachingHours/160)
 	total := w[0]*rec.TeachingScore*teachFactor + w[1]*rec.ResearchScore + w[2]*rec.ServiceScore
@@ -71,14 +71,14 @@ func renderPerfReport(rec model.EduPerfRecord, total float64, grade string) stri
 // GeneratePerfReport 生成并归档绩效报告（同年同人幂等覆盖）
 func (s *EduadminService) GeneratePerfReport(staffName string, year int) (*model.EduPerfReport, error) {
 	if strings.TrimSpace(staffName) == "" || year < 2000 || year > 2100 {
-		return nil, fmt.Errorf("[%d]姓名与年度必填", ErrCodeEduPerfParam)
+		return nil, errx.New(ErrCodeEduPerfParam, "姓名与年度必填")
 	}
-	var records []model.EduPerfRecord
-	if err := global.GVA_DB.Where("staff_name = ? AND year = ?", staffName, year).Order("id ASC").Find(&records).Error; err != nil {
-		return nil, err
+	records, err := s.repo.EduPerfRecordListByStaffYear(s.dbh(), staffName, year)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询绩效数据失败", err)
 	}
 	if len(records) == 0 {
-		return nil, fmt.Errorf("[%d]该人员年度无绩效数据", ErrCodeEduPerfNotFound)
+		return nil, errx.New(ErrCodeEduPerfNotFound, "该人员年度无绩效数据")
 	}
 	// 多条记录取均值聚合
 	var tHours, tScore, rScore, sScore float64
@@ -103,17 +103,17 @@ func (s *EduadminService) GeneratePerfReport(staffName string, year int) (*model
 		StaffName: staffName, Year: year, TotalScore: total, Grade: grade,
 		ReportText: renderPerfReport(agg, total, grade),
 	}
-	var exist model.EduPerfReport
-	if err := global.GVA_DB.Where("staff_name = ? AND year = ?", staffName, year).First(&exist).Error; err == nil {
-		if err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	exist, err := s.repo.FindEduPerfReportByStaffYear(s.dbh(), staffName, year)
+	if err == nil {
+		if err := s.repo.UpdateEduPerfReportColumns(s.dbh(), exist, map[string]any{
 			"total_score": total, "grade": grade, "report_text": report.ReportText,
-		}).Error; err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新绩效报告失败", err)
 		}
-		return &exist, nil
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(&report).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduPerfReport(s.dbh(), &report); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库绩效报告失败", err)
 	}
 	return &report, nil
 }
@@ -121,25 +121,27 @@ func (s *EduadminService) GeneratePerfReport(staffName string, year int) (*model
 // SaveEduPerfRecord 新建/更新绩效数据
 func (s *EduadminService) SaveEduPerfRecord(in *model.EduPerfRecord) (*model.EduPerfRecord, error) {
 	if strings.TrimSpace(in.StaffName) == "" {
-		return nil, fmt.Errorf("[%d]姓名必填", ErrCodeEduPerfParam)
+		return nil, errx.New(ErrCodeEduPerfParam, "姓名必填")
 	}
 	if _, ok := PerfWeights[in.StaffType]; !ok {
-		return nil, fmt.Errorf("[%d]人员类型须为 教师/行政", ErrCodeEduPerfParam)
+		return nil, errx.New(ErrCodeEduPerfParam, "人员类型须为 教师/行政")
 	}
 	if in.ID > 0 {
-		var exist model.EduPerfRecord
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]绩效数据不存在", ErrCodeEduPerfNotFound)
+		exist, err := s.repo.FindEduPerfRecord(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduPerfNotFound, "绩效数据不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduPerfRecordColumns(s.dbh(), exist, map[string]any{
 			"staff_name": in.StaffName, "staff_type": in.StaffType, "year": in.Year,
 			"teaching_hours": in.TeachingHours, "teaching_score": in.TeachingScore,
 			"research_score": in.ResearchScore, "service_score": in.ServiceScore,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新绩效数据失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduPerfRecord(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库绩效数据失败", err)
 	}
 	return in, nil
 }
@@ -152,20 +154,11 @@ func (s *EduadminService) GetEduPerfRecords(staffName string, year int, page, pa
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduPerfRecord{})
-	if staffName != "" {
-		db = db.Where("staff_name LIKE ?", "%"+staffName+"%")
+	list, total, err := s.repo.EduPerfRecordList(s.dbh(), staffName, year, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询绩效数据失败", err)
 	}
-	if year > 0 {
-		db = db.Where("year = ?", year)
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduPerfRecord
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // GetEduPerfReports 报告列表
@@ -176,18 +169,9 @@ func (s *EduadminService) GetEduPerfReports(staffName string, year int, page, pa
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduPerfReport{})
-	if staffName != "" {
-		db = db.Where("staff_name LIKE ?", "%"+staffName+"%")
+	list, total, err := s.repo.EduPerfReportList(s.dbh(), staffName, year, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询绩效报告失败", err)
 	}
-	if year > 0 {
-		db = db.Where("year = ?", year)
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduPerfReport
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

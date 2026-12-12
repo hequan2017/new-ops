@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduMealRecord 新增消费记录
@@ -27,7 +28,7 @@ func (a *EduadminApi) SaveEduMealRecord(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduMealRecord(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -44,7 +45,7 @@ func (a *EduadminApi) SaveEduMealRecord(c *gin.Context) {
 func (a *EduadminApi) GetEduMealRecords(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduMealRecords(c.Query("date"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -61,7 +62,7 @@ func (a *EduadminApi) GetEduMealRecords(c *gin.Context) {
 func (a *EduadminApi) ForecastEduMeals(c *gin.Context) {
 	out, err := service.EduadminApp.ForecastEduMeals(c.Query("date"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "预测完成", c)

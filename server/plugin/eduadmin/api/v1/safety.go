@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduEnvReading 登记读数
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduEnvReading(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduEnvReading(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -50,7 +51,7 @@ func (a *EduadminApi) GetEduEnvReadings(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduEnvReadings(c.Query("type"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -66,7 +67,7 @@ func (a *EduadminApi) GetEduEnvReadings(c *gin.Context) {
 func (a *EduadminApi) GetEduEnvAlerts(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduEnvAlerts()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

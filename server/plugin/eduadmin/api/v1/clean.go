@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // CleanEduRecords 批量清洗
@@ -26,7 +27,7 @@ func (a *EduadminApi) CleanEduRecords(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.CleanEduRecords(in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "清洗完成", c)

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -55,16 +55,16 @@ func envAdvice(envType, metric, level string) string {
 // SaveEduEnvReading 登记环境读数（中/高自动告警落库）
 func (s *EduadminService) SaveEduEnvReading(in *model.EduEnvReading) (*model.EduEnvReading, error) {
 	if in.Type != "空气" && in.Type != "水质" {
-		return nil, fmt.Errorf("[%d]类型须为 空气/水质", ErrCodeEduEnvParam)
+		return nil, errx.New(ErrCodeEduEnvParam, "类型须为 空气/水质")
 	}
 	if strings.TrimSpace(in.Location) == "" || strings.TrimSpace(in.Metric) == "" {
-		return nil, fmt.Errorf("[%d]监测点与指标必填", ErrCodeEduEnvParam)
+		return nil, errx.New(ErrCodeEduEnvParam, "监测点与指标必填")
 	}
 	if in.RecordedAt == "" {
-		return nil, fmt.Errorf("[%d]采集时间必填", ErrCodeEduEnvParam)
+		return nil, errx.New(ErrCodeEduEnvParam, "采集时间必填")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduEnvReading(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库环境读数失败", err)
 	}
 	if level := envAlertLevel(in.Value, in.Threshold); level != "" {
 		alert := model.EduEnvAlert{
@@ -72,8 +72,8 @@ func (s *EduadminService) SaveEduEnvReading(in *model.EduEnvReading) (*model.Edu
 			Level: level, Value: in.Value, Threshold: in.Threshold,
 			Advice: envAdvice(in.Type, in.Metric, level),
 		}
-		if err := global.GVA_DB.Create(&alert).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduEnvAlert(s.dbh(), &alert); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "落库环境告警失败", err)
 		}
 	}
 	return in, nil
@@ -82,7 +82,7 @@ func (s *EduadminService) SaveEduEnvReading(in *model.EduEnvReading) (*model.Edu
 // GetEduEnvReadings 读数列表（类型过滤，倒序分页）
 func (s *EduadminService) GetEduEnvReadings(envType string, page, pageSize int) ([]model.EduEnvReading, int64, error) {
 	if envType != "" && envType != "空气" && envType != "水质" {
-		return nil, 0, fmt.Errorf("[%d]类型须为 空气/水质", ErrCodeEduEnvParam)
+		return nil, 0, errx.New(ErrCodeEduEnvParam, "类型须为 空气/水质")
 	}
 	if page < 1 {
 		page = 1
@@ -90,22 +90,18 @@ func (s *EduadminService) GetEduEnvReadings(envType string, page, pageSize int) 
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduEnvReading{})
-	if envType != "" {
-		db = db.Where("type = ?", envType)
+	list, total, err := s.repo.EduEnvReadingPage(s.dbh(), envType, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询环境读数失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduEnvReading
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // GetEduEnvAlerts 告警列表（倒序，近 500 条）
 func (s *EduadminService) GetEduEnvAlerts() ([]model.EduEnvAlert, error) {
-	var list []model.EduEnvAlert
-	err := global.GVA_DB.Order("id DESC").Limit(500).Find(&list).Error
-	return list, err
+	list, err := s.repo.EduEnvAlertList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询环境告警失败", err)
+	}
+	return list, nil
 }

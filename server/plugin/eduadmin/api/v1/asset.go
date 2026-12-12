@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduAsset 保存设备
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduAsset(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduAsset(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -45,7 +46,7 @@ func (a *EduadminApi) SaveEduAsset(c *gin.Context) {
 func (a *EduadminApi) GetEduAssets(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduAssets()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -68,7 +69,7 @@ func (a *EduadminApi) AddEduSensorReading(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.AddEduSensorReading(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "新增成功", c)
@@ -86,7 +87,7 @@ func (a *EduadminApi) PredictAssetFault(c *gin.Context) {
 	assetId, _ := strconv.ParseUint(c.Query("assetId"), 10, 64)
 	out, err := service.EduadminApp.PredictAssetFault(uint(assetId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "预测完成", c)
@@ -102,7 +103,7 @@ func (a *EduadminApi) PredictAssetFault(c *gin.Context) {
 func (a *EduadminApi) GetEduMaintPlans(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduMaintPlans()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

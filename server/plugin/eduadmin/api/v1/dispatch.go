@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduDispatchRule 保存规则
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduDispatchRule(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduDispatchRule(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -47,7 +48,7 @@ func (a *EduadminApi) AutoDispatchEduTicket(c *gin.Context) {
 	ticketId, _ := strconv.ParseUint(c.Query("ticketId"), 10, 64)
 	out, err := service.EduadminApp.AutoDispatchEduTicket(uint(ticketId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "分派完成", c)
@@ -70,7 +71,7 @@ func (a *EduadminApi) ManualDispatchEduTicket(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.ManualDispatchEduTicket(in.TicketId, in.Dept)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "分派完成", c)
@@ -96,7 +97,7 @@ func (a *EduadminApi) GetEduPendingTickets(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduPendingTickets(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -118,7 +119,7 @@ func (a *EduadminApi) GetEduDispatchLogs(c *gin.Context) {
 	ticketId, _ := strconv.ParseUint(c.Query("ticketId"), 10, 64)
 	list, total, err := service.EduadminApp.GetEduDispatchLogs(uint(ticketId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

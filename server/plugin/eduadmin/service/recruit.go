@@ -4,13 +4,12 @@
 package service
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -81,17 +80,17 @@ func round2(v float64) float64 {
 
 // ScreenCandidates 候选人筛选（按融合分降序）
 func (s *EduadminService) ScreenCandidates(positionId uint) ([]recruitMatch, error) {
-	var position model.EduPosition
-	if err := global.GVA_DB.First(&position, positionId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]岗位不存在", ErrCodeEduRecruitNotFound)
+	position, err := s.repo.FindEduPosition(s.dbh(), positionId)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduRecruitNotFound, "岗位不存在")
 	}
-	var resumes []model.EduResume
-	if err := global.GVA_DB.Order("id ASC").Limit(500).Find(&resumes).Error; err != nil {
-		return nil, err
+	resumes, err := s.repo.EduResumeScreenList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询简历失败", err)
 	}
 	matches := make([]recruitMatch, 0, len(resumes))
 	for _, r := range resumes {
-		matches = append(matches, matchResume(r, position))
+		matches = append(matches, matchResume(r, *position))
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].Score != matches[j].Score {
@@ -105,21 +104,23 @@ func (s *EduadminService) ScreenCandidates(positionId uint) ([]recruitMatch, err
 // SaveEduResume 新建/更新简历
 func (s *EduadminService) SaveEduResume(in *model.EduResume) (*model.EduResume, error) {
 	if strings.TrimSpace(in.Name) == "" {
-		return nil, fmt.Errorf("[%d]姓名必填", ErrCodeEduRecruitParam)
+		return nil, errx.New(ErrCodeEduRecruitParam, "姓名必填")
 	}
 	if in.ID > 0 {
-		var exist model.EduResume
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]简历不存在", ErrCodeEduRecruitNotFound)
+		exist, err := s.repo.FindEduResume(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduRecruitNotFound, "简历不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduResumeColumns(s.dbh(), exist, map[string]any{
 			"name": in.Name, "education": in.Education, "years": in.Years,
 			"skills": in.Skills, "resume_text": in.ResumeText,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新简历失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduResume(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建简历失败", err)
 	}
 	return in, nil
 }
@@ -132,34 +133,33 @@ func (s *EduadminService) GetEduResumes(page, pageSize int) ([]model.EduResume, 
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduResume{})
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.EduResumePage(s.dbh(), page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询简历失败", err)
 	}
-	var list []model.EduResume
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // SaveEduPosition 新建/更新岗位
 func (s *EduadminService) SaveEduPosition(in *model.EduPosition) (*model.EduPosition, error) {
 	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.RequiredSkill) == "" {
-		return nil, fmt.Errorf("[%d]岗位名与必备技能必填", ErrCodeEduRecruitParam)
+		return nil, errx.New(ErrCodeEduRecruitParam, "岗位名与必备技能必填")
 	}
 	if in.ID > 0 {
-		var exist model.EduPosition
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]岗位不存在", ErrCodeEduRecruitNotFound)
+		exist, err := s.repo.FindEduPosition(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduRecruitNotFound, "岗位不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduPositionColumns(s.dbh(), exist, map[string]any{
 			"title": in.Title, "dept": in.Dept, "required_skill": in.RequiredSkill,
 			"min_years": in.MinYears, "min_education": in.MinEducation, "headcount": in.Headcount,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新岗位失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduPosition(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建岗位失败", err)
 	}
 	return in, nil
 }
@@ -172,12 +172,9 @@ func (s *EduadminService) GetEduPositions(page, pageSize int) ([]model.EduPositi
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduPosition{})
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.EduPositionPage(s.dbh(), page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询岗位失败", err)
 	}
-	var list []model.EduPosition
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

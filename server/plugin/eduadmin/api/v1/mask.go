@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // maskReq 脱敏请求
@@ -32,7 +33,7 @@ func (a *EduadminApi) MaskPayload(c *gin.Context) {
 	}
 	out, err := service.MaskPayload(in.Payload)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "脱敏完成", c)
@@ -49,7 +50,7 @@ func (a *EduadminApi) MaskPayload(c *gin.Context) {
 func (a *EduadminApi) MaskBatch(c *gin.Context) {
 	out, err := service.EduadminApp.MaskEduRecordBatch(c.Query("domain"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "预览完成", c)

@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetEduTicketStats 统计
@@ -19,7 +20,7 @@ import (
 func (a *EduadminApi) GetEduTicketStats(c *gin.Context) {
 	out, err := service.EduadminApp.GetEduTicketStats()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)
@@ -35,7 +36,7 @@ func (a *EduadminApi) GetEduTicketStats(c *gin.Context) {
 func (a *EduadminApi) ExportEduTicketStats(c *gin.Context) {
 	out, err := service.EduadminApp.ExportEduTicketStats()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "导出成功", c)

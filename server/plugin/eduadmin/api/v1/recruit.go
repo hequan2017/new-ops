@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduResume 保存简历
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduResume(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduResume(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -49,7 +50,7 @@ func (a *EduadminApi) GetEduResumes(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduResumes(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -72,7 +73,7 @@ func (a *EduadminApi) SaveEduPosition(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduPosition(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -92,7 +93,7 @@ func (a *EduadminApi) GetEduPositions(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduPositions(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -110,7 +111,7 @@ func (a *EduadminApi) ScreenCandidates(c *gin.Context) {
 	positionId, _ := strconv.ParseUint(c.Query("positionId"), 10, 64)
 	out, err := service.EduadminApp.ScreenCandidates(uint(positionId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "筛选完成", c)

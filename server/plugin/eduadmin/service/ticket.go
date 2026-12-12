@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -38,7 +38,7 @@ func TicketDeadlineHours(class string) (int, error) {
 	case "复杂7工作日":
 		return 168, nil
 	default:
-		return 0, fmt.Errorf("[%d]时限类别须为 简单24h/一般3工作日/复杂7工作日", ErrCodeEduTicketParam)
+		return 0, errx.New(ErrCodeEduTicketParam, "时限类别须为 简单24h/一般3工作日/复杂7工作日")
 	}
 }
 
@@ -47,12 +47,12 @@ func nextTicketStatus(from string) (string, error) {
 	for i, st := range EduTicketStatuses {
 		if st == from {
 			if i+1 >= len(EduTicketStatuses) {
-				return "", fmt.Errorf("[%d]已处于终态 %s", ErrCodeEduTicketParam, from)
+				return "", errx.New(ErrCodeEduTicketParam, fmt.Sprintf("已处于终态 %s", from))
 			}
 			return EduTicketStatuses[i+1], nil
 		}
 	}
-	return "", fmt.Errorf("[%d]未知状态: %s", ErrCodeEduTicketParam, from)
+	return "", errx.New(ErrCodeEduTicketParam, fmt.Sprintf("未知状态: %s", from))
 }
 
 func validTicketStatus(st string) bool {
@@ -65,11 +65,13 @@ func validTicketStatus(st string) bool {
 }
 
 // genEduTicketNo 工单号：T-yyyyMMdd-序号
-func (s *EduadminService) genEduTicketNo() string {
+func (s *EduadminService) genEduTicketNo() (string, error) {
 	today := time.Now().Format("20060102")
-	var count int64
-	global.GVA_DB.Model(&model.EduTicket{}).Where("ticket_no LIKE ?", "T-"+today+"-%").Count(&count)
-	return fmt.Sprintf("T-%s-%04d", today, count+1)
+	count, err := s.repo.CountEduTicketByNoPrefix(s.dbh(), "T-"+today+"-")
+	if err != nil {
+		return "", errx.Wrap(ErrCodeEduStore, "查询工单序号失败", err)
+	}
+	return fmt.Sprintf("T-%s-%04d", today, count+1), nil
 }
 
 // CreateEduTicket 创建工单（受理）
@@ -81,37 +83,41 @@ func (s *EduadminService) CreateEduTicket(in *model.EduTicket) (*model.EduTicket
 		}
 	}
 	if !validChannel {
-		return nil, fmt.Errorf("[%d]渠道须为 网页/企微/小程序", ErrCodeEduTicketParam)
+		return nil, errx.New(ErrCodeEduTicketParam, "渠道须为 网页/企微/小程序")
 	}
 	if strings.TrimSpace(in.Content) == "" || strings.TrimSpace(in.DemandType) == "" {
-		return nil, fmt.Errorf("[%d]诉求类型与内容必填", ErrCodeEduTicketParam)
+		return nil, errx.New(ErrCodeEduTicketParam, "诉求类型与内容必填")
 	}
 	if _, err := TicketDeadlineHours(in.DeadlineClass); err != nil {
 		return nil, err
 	}
 	in.Status = "受理"
-	in.TicketNo = s.genEduTicketNo()
-	if err := global.GVA_DB.Create(in).Error; err != nil {
+	no, err := s.genEduTicketNo()
+	if err != nil {
 		return nil, err
+	}
+	in.TicketNo = no
+	if err := s.repo.CreateEduTicket(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建工单失败", err)
 	}
 	return in, nil
 }
 
 // AdvanceEduTicket 状态推进（线性下一节点）
 func (s *EduadminService) AdvanceEduTicket(id uint) (*model.EduTicket, error) {
-	var ticket model.EduTicket
-	if err := global.GVA_DB.First(&ticket, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeEduTicketNotFound)
+	ticket, err := s.repo.FindEduTicket(s.dbh(), id)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduTicketNotFound, "工单不存在")
 	}
 	next, err := nextTicketStatus(ticket.Status)
 	if err != nil {
 		return nil, err
 	}
-	if err := global.GVA_DB.Model(&ticket).Update("status", next).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateEduTicketStatus(s.dbh(), ticket, next); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新工单状态失败", err)
 	}
 	ticket.Status = next
-	return &ticket, nil
+	return ticket, nil
 }
 
 // GetEduTickets 工单列表（渠道/状态过滤，倒序分页）
@@ -124,11 +130,11 @@ func (s *EduadminService) GetEduTickets(channel, status, demandType string, page
 			}
 		}
 		if !valid {
-			return nil, 0, fmt.Errorf("[%d]渠道须为 网页/企微/小程序", ErrCodeEduTicketParam)
+			return nil, 0, errx.New(ErrCodeEduTicketParam, "渠道须为 网页/企微/小程序")
 		}
 	}
 	if status != "" && !validTicketStatus(status) {
-		return nil, 0, fmt.Errorf("[%d]状态须在状态机内", ErrCodeEduTicketParam)
+		return nil, 0, errx.New(ErrCodeEduTicketParam, "状态须在状态机内")
 	}
 	if page < 1 {
 		page = 1
@@ -136,30 +142,18 @@ func (s *EduadminService) GetEduTickets(channel, status, demandType string, page
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduTicket{})
-	if channel != "" {
-		db = db.Where("channel = ?", channel)
+	list, total, err := s.repo.EduTicketPage(s.dbh(), channel, status, demandType, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询工单列表失败", err)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	if demandType != "" {
-		db = db.Where("demand_type LIKE ?", "%"+demandType+"%")
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduTicket
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // GetEduTicket 工单详情
 func (s *EduadminService) GetEduTicket(id uint) (*model.EduTicket, error) {
-	var ticket model.EduTicket
-	if err := global.GVA_DB.First(&ticket, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeEduTicketNotFound)
+	ticket, err := s.repo.FindEduTicket(s.dbh(), id)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduTicketNotFound, "工单不存在")
 	}
-	return &ticket, nil
+	return ticket, nil
 }

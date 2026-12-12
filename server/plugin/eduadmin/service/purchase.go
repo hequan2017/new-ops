@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -54,7 +54,7 @@ func aggregateMonthly(list []model.EduPurchase) ([]int, []float64) {
 func suggestPurchase(item string, list []model.EduPurchase) (*purchaseSuggestion, error) {
 	months, qtys := aggregateMonthly(list)
 	if len(qtys) == 0 {
-		return nil, fmt.Errorf("[%d]该品目无采购历史", ErrCodeEduPurchaseParam)
+		return nil, errx.New(ErrCodeEduPurchaseParam, "该品目无采购历史")
 	}
 	_ = months
 	window := 3
@@ -109,11 +109,11 @@ func suggestPurchase(item string, list []model.EduPurchase) (*purchaseSuggestion
 // SuggestEduPurchase 智能采购建议（DB 编排）
 func (s *EduadminService) SuggestEduPurchase(item string) (*purchaseSuggestion, error) {
 	if strings.TrimSpace(item) == "" {
-		return nil, fmt.Errorf("[%d]品目必填", ErrCodeEduPurchaseParam)
+		return nil, errx.New(ErrCodeEduPurchaseParam, "品目必填")
 	}
-	var list []model.EduPurchase
-	if err := global.GVA_DB.Where("item = ?", item).Order("year ASC, month ASC").Limit(500).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.EduPurchaseHistoryList(s.dbh(), item)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询采购历史失败", err)
 	}
 	return suggestPurchase(item, list)
 }
@@ -121,24 +121,22 @@ func (s *EduadminService) SuggestEduPurchase(item string) (*purchaseSuggestion, 
 // SaveEduPurchase 新增采购记录
 func (s *EduadminService) SaveEduPurchase(in *model.EduPurchase) (*model.EduPurchase, error) {
 	if strings.TrimSpace(in.Item) == "" || in.Month < 1 || in.Month > 12 || in.Year < 2000 {
-		return nil, fmt.Errorf("[%d]品目与合法年月必填", ErrCodeEduPurchaseParam)
+		return nil, errx.New(ErrCodeEduPurchaseParam, "品目与合法年月必填")
 	}
 	if in.Qty <= 0 || in.UnitPrice < 0 {
-		return nil, fmt.Errorf("[%d]数量须为正数且单价非负", ErrCodeEduPurchaseParam)
+		return nil, errx.New(ErrCodeEduPurchaseParam, "数量须为正数且单价非负")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduPurchase(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建采购记录失败", err)
 	}
 	return in, nil
 }
 
 // GetEduPurchases 采购记录列表（品目过滤，年月升序）
 func (s *EduadminService) GetEduPurchases(item string) ([]model.EduPurchase, error) {
-	db := global.GVA_DB.Model(&model.EduPurchase{})
-	if item != "" {
-		db = db.Where("item = ?", item)
+	list, err := s.repo.EduPurchaseList(s.dbh(), item)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询采购记录失败", err)
 	}
-	var list []model.EduPurchase
-	err := db.Order("year ASC, month ASC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }

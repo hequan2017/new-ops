@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // saveAdapterReq 适配器请求（凭据明文仅入口，密文落库不回显）
@@ -35,7 +36,7 @@ func (a *EduadminApi) SaveEduSyncAdapter(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduSyncAdapter(&in.EduSyncAdapter, in.Credential)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -51,7 +52,7 @@ func (a *EduadminApi) SaveEduSyncAdapter(c *gin.Context) {
 func (a *EduadminApi) GetEduSyncAdapters(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduSyncAdapters()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -69,7 +70,7 @@ func (a *EduadminApi) RunEduSyncTask(c *gin.Context) {
 	adapterId, _ := strconv.ParseUint(c.Query("adapterId"), 10, 64)
 	out, err := service.EduadminApp.RunEduSyncTask(uint(adapterId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "执行完成", c)
@@ -91,7 +92,7 @@ func (a *EduadminApi) GetEduSyncTasks(c *gin.Context) {
 	adapterId, _ := strconv.ParseUint(c.Query("adapterId"), 10, 64)
 	list, total, err := service.EduadminApp.GetEduSyncTasks(uint(adapterId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SubmitEduExpense 提交报销
@@ -29,7 +30,7 @@ func (a *EduadminApi) SubmitEduExpense(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SubmitEduExpense(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "提交成功", c)
@@ -51,7 +52,7 @@ func (a *EduadminApi) GetEduInvoices(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduInvoices(c.Query("status"), c.Query("dept"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -69,7 +70,7 @@ func (a *EduadminApi) PayEduExpense(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	out, err := service.EduadminApp.PayEduExpense(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "支付成功", c)
@@ -95,7 +96,7 @@ func (a *EduadminApi) RejectEduExpense(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.RejectEduExpense(in.ID, in.Reason)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "驳回成功", c)

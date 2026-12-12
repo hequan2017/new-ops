@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // PullEduGovPolicy 拉取政策
@@ -23,7 +24,7 @@ import (
 func (a *EduadminApi) PullEduGovPolicy(c *gin.Context) {
 	out, err := service.EduadminApp.PullEduGovPolicy(c.Query("source"), c.Query("endpoint"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "拉取完成", c)
@@ -44,7 +45,7 @@ func (a *EduadminApi) GetEduGovPolicies(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduGovPolicies(c.Query("source"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

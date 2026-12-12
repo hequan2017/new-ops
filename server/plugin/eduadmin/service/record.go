@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -58,7 +58,7 @@ func parseEduImport(format, content string) ([]model.EduRecord, []EduRowError, e
 	case "csv":
 		return parseEduCSV(content)
 	default:
-		return nil, nil, fmt.Errorf("[%d]导入格式仅支持 json/csv", ErrCodeEduImport)
+		return nil, nil, errx.New(ErrCodeEduImport, "导入格式仅支持 json/csv")
 	}
 }
 
@@ -70,7 +70,7 @@ func parseEduJSON(content string) ([]model.EduRecord, []EduRowError, error) {
 		Payload     json.RawMessage `json:"payload"`
 	}
 	if err := json.Unmarshal([]byte(content), &rows); err != nil {
-		return nil, nil, fmt.Errorf("[%d]JSON 解析失败: %v", ErrCodeEduImport, err)
+		return nil, nil, errx.Wrap(ErrCodeEduImport, "JSON 解析失败", err)
 	}
 	list := make([]model.EduRecord, 0, len(rows))
 	errs := make([]EduRowError, 0)
@@ -104,7 +104,7 @@ func parseEduCSV(content string) ([]model.EduRecord, []EduRowError, error) {
 	rd := csv.NewReader(strings.NewReader(content))
 	rows, err := rd.ReadAll()
 	if err != nil {
-		return nil, nil, fmt.Errorf("[%d]CSV 解析失败: %v", ErrCodeEduImport, err)
+		return nil, nil, errx.Wrap(ErrCodeEduImport, "CSV 解析失败", err)
 	}
 	list := make([]model.EduRecord, 0, len(rows))
 	errs := make([]EduRowError, 0)
@@ -149,14 +149,12 @@ func (s *EduadminService) ImportEduRecords(format, content string) (map[string]a
 	}
 	inserted, deduped := 0, 0
 	for i := range list {
-		var exist model.EduRecord
-		err := global.GVA_DB.Where("domain = ? AND external_key = ?", list[i].Domain, list[i].ExternalKey).First(&exist).Error
-		if err == nil {
+		if _, err := s.repo.FindEduRecordByKey(s.dbh(), list[i].Domain, list[i].ExternalKey); err == nil {
 			deduped++
 			continue
 		}
-		if err := global.GVA_DB.Create(&list[i]).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduRecord(s.dbh(), &list[i]); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "写入数据记录失败", err)
 		}
 		inserted++
 	}
@@ -166,41 +164,45 @@ func (s *EduadminService) ImportEduRecords(format, content string) (map[string]a
 // SaveEduRecord 新建/更新记录（唯一键冲突拒绝）
 func (s *EduadminService) SaveEduRecord(in *model.EduRecord) (*model.EduRecord, error) {
 	if !ValidEduDomain(in.Domain) {
-		return nil, fmt.Errorf("[%d]域须为人事/财务/资产/后勤", ErrCodeEduParam)
+		return nil, errx.New(ErrCodeEduParam, "域须为人事/财务/资产/后勤")
 	}
 	if strings.TrimSpace(in.ExternalKey) == "" || !validPayloadJSON(in.PayloadJSON) {
-		return nil, fmt.Errorf("[%d]外部唯一键必填且 payload 须为 JSON 对象", ErrCodeEduParam)
+		return nil, errx.New(ErrCodeEduParam, "外部唯一键必填且 payload 须为 JSON 对象")
 	}
 	if in.ID > 0 {
-		var exist model.EduRecord
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]记录不存在", ErrCodeEduNotFound)
+		exist, err := s.repo.FindEduRecord(s.dbh(), in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduNotFound, "记录不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduRecordColumns(s.dbh(), exist, map[string]any{
 			"domain": in.Domain, "external_key": in.ExternalKey,
 			"payload_json": in.PayloadJSON, "source": in.Source,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新数据记录失败", err)
+		}
+		return exist, nil
 	}
-	var count int64
-	global.GVA_DB.Model(&model.EduRecord{}).Where("domain = ? AND external_key = ?", in.Domain, in.ExternalKey).Count(&count)
+	count, err := s.repo.CountEduRecordByKey(s.dbh(), in.Domain, in.ExternalKey)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询数据记录失败", err)
+	}
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]唯一键已存在: %s/%s", ErrCodeEduParam, in.Domain, in.ExternalKey)
+		return nil, errx.New(ErrCodeEduParam, fmt.Sprintf("唯一键已存在: %s/%s", in.Domain, in.ExternalKey))
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduRecord(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建数据记录失败", err)
 	}
 	return in, nil
 }
 
 // DeleteEduRecord 删除记录（软删除）
 func (s *EduadminService) DeleteEduRecord(id uint) error {
-	res := global.GVA_DB.Delete(&model.EduRecord{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteEduRecord(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeEduStore, "删除数据记录失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]记录不存在", ErrCodeEduNotFound)
+	if rows == 0 {
+		return errx.New(ErrCodeEduNotFound, "记录不存在")
 	}
 	return nil
 }
@@ -208,7 +210,7 @@ func (s *EduadminService) DeleteEduRecord(id uint) error {
 // GetEduRecords 记录列表（域/来源过滤，倒序分页）
 func (s *EduadminService) GetEduRecords(domain, source string, page, pageSize int) ([]model.EduRecord, int64, error) {
 	if domain != "" && !ValidEduDomain(domain) {
-		return nil, 0, fmt.Errorf("[%d]域须为人事/财务/资产/后勤", ErrCodeEduParam)
+		return nil, 0, errx.New(ErrCodeEduParam, "域须为人事/财务/资产/后勤")
 	}
 	if page < 1 {
 		page = 1
@@ -216,23 +218,9 @@ func (s *EduadminService) GetEduRecords(domain, source string, page, pageSize in
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduRecord{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
+	list, total, err := s.repo.EduRecordPage(s.dbh(), domain, source, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询数据记录失败", err)
 	}
-	if source != "" {
-		db = db.Where("source LIKE ?", "%"+source+"%")
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduRecord
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
-
-// EduadminApp 服务单例出口（eduadmin 域服务聚合）
-var EduadminApp = new(EduadminService)
-
-type EduadminService struct{}

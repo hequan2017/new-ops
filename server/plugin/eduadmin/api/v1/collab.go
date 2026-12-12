@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduShareResource 保存共享资源
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduShareResource(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduShareResource(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -46,7 +47,7 @@ func (a *EduadminApi) SaveEduShareResource(c *gin.Context) {
 func (a *EduadminApi) GetEduShareResources(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduShareResources(c.Query("category"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -69,7 +70,7 @@ func (a *EduadminApi) ScheduleEduShareResource(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.ScheduleEduShareResource(in.ID, in.School)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "调度成功", c)
@@ -93,7 +94,7 @@ func (a *EduadminApi) AnalyzeEduJointBudget(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	out, err := service.EduadminApp.AnalyzeEduJointBudget(year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "分析完成", c)
@@ -110,7 +111,7 @@ func (a *EduadminApi) AnalyzeEduJointBudget(c *gin.Context) {
 func (a *EduadminApi) GetEduBestPractices(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduBestPractices(c.Query("category"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

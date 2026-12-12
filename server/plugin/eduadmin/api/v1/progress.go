@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // AddEduTicketTimeline 新增时间线
@@ -29,7 +30,7 @@ func (a *EduadminApi) AddEduTicketTimeline(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.AddEduTicketTimeline(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "新增成功", c)
@@ -47,7 +48,7 @@ func (a *EduadminApi) GetEduTicketTimelines(c *gin.Context) {
 	ticketId, _ := strconv.ParseUint(c.Query("ticketId"), 10, 64)
 	list, err := service.EduadminApp.GetEduTicketTimelines(uint(ticketId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -63,7 +64,7 @@ func (a *EduadminApi) GetEduTicketTimelines(c *gin.Context) {
 func (a *EduadminApi) ScanEduTicketOverdue(c *gin.Context) {
 	out, err := service.EduadminApp.ScanEduTicketOverdue()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "扫描完成", c)
@@ -80,7 +81,7 @@ func (a *EduadminApi) ScanEduTicketOverdue(c *gin.Context) {
 func (a *EduadminApi) GetEduTicketUrges(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduTicketUrges(c.Query("level"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

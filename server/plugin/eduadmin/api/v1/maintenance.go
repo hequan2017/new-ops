@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // createRepairReq 工单创建请求
@@ -34,7 +35,7 @@ func (a *EduadminApi) CreateEduRepairOrder(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.CreateEduRepairOrder(in.AssetId, in.Description)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "创建成功", c)
@@ -55,7 +56,7 @@ func (a *EduadminApi) GetEduRepairOrders(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduRepairOrders(c.Query("status"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -84,7 +85,7 @@ func (a *EduadminApi) AssignEduRepairOrder(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.AssignEduRepairOrder(in.ID, in.Team)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "派发成功", c)
@@ -102,7 +103,7 @@ func (a *EduadminApi) CloseEduRepairOrder(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	out, err := service.EduadminApp.CloseEduRepairOrder(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "闭环成功", c)

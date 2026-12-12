@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -84,16 +84,20 @@ func energySuggestions(usages []buildingUsage) []string {
 // AnalyzeEduEnergy 能耗分析（当年某月 vs 去年同月）
 func (s *EduadminService) AnalyzeEduEnergy(year, month int) ([]buildingUsage, []string, error) {
 	if month < 1 || month > 12 || year < 2000 {
-		return nil, nil, fmt.Errorf("[%d]合法年月必填", ErrCodeEduEnergyParam)
+		return nil, nil, errx.New(ErrCodeEduEnergyParam, "合法年月必填")
 	}
-	var current, last []model.EduEnergyRecord
-	if err := global.GVA_DB.Where("year = ? AND month = ?", year, month).Limit(2000).Find(&current).Error; err != nil {
-		return nil, nil, err
+	current, err := s.repo.EduEnergyRecordListByMonth(s.dbh(), year, month, 2000)
+	if err != nil {
+		return nil, nil, errx.Wrap(ErrCodeEduStore, "查询能耗记录失败", err)
 	}
 	if len(current) == 0 {
-		return nil, nil, fmt.Errorf("[%d]该月无能耗数据", ErrCodeEduEnergyParam)
+		return nil, nil, errx.New(ErrCodeEduEnergyParam, "该月无能耗数据")
 	}
-	global.GVA_DB.Where("year = ? AND month = ?", year-1, month).Limit(2000).Find(&last)
+	// 去年同月数据决定同比异常判定：查询失败不再静默按空处理（原实现丢弃错误）
+	last, err := s.repo.EduEnergyRecordListByMonth(s.dbh(), year-1, month, 2000)
+	if err != nil {
+		return nil, nil, errx.Wrap(ErrCodeEduStore, "查询去年同月能耗失败", err)
+	}
 	usages := aggregateEnergy(current, last)
 	return usages, energySuggestions(usages), nil
 }
@@ -101,27 +105,25 @@ func (s *EduadminService) AnalyzeEduEnergy(year, month int) ([]buildingUsage, []
 // SaveEduEnergyRecord 新增能耗记录
 func (s *EduadminService) SaveEduEnergyRecord(in *model.EduEnergyRecord) (*model.EduEnergyRecord, error) {
 	if strings.TrimSpace(in.Building) == "" || in.Month < 1 || in.Month > 12 || in.Year < 2000 {
-		return nil, fmt.Errorf("[%d]楼栋与合法年月必填", ErrCodeEduEnergyParam)
+		return nil, errx.New(ErrCodeEduEnergyParam, "楼栋与合法年月必填")
 	}
 	if in.Period != "白天" && in.Period != "夜间" {
-		return nil, fmt.Errorf("[%d]时段须为 白天/夜间", ErrCodeEduEnergyParam)
+		return nil, errx.New(ErrCodeEduEnergyParam, "时段须为 白天/夜间")
 	}
 	if in.Kwh < 0 {
-		return nil, fmt.Errorf("[%d]电量不可为负", ErrCodeEduEnergyParam)
+		return nil, errx.New(ErrCodeEduEnergyParam, "电量不可为负")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduEnergyRecord(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库能耗记录失败", err)
 	}
 	return in, nil
 }
 
 // GetEduEnergyRecords 能耗记录列表（楼栋过滤）
 func (s *EduadminService) GetEduEnergyRecords(building string) ([]model.EduEnergyRecord, error) {
-	db := global.GVA_DB.Model(&model.EduEnergyRecord{})
-	if building != "" {
-		db = db.Where("building = ?", building)
+	list, err := s.repo.EduEnergyRecordList(s.dbh(), building, 500)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询能耗记录列表失败", err)
 	}
-	var list []model.EduEnergyRecord
-	err := db.Order("year DESC, month DESC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }

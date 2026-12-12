@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SimulateEduPolicy 单方案模拟
@@ -26,7 +27,7 @@ func (a *EduadminApi) SimulateEduPolicy(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SimulateEduPolicy(in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "模拟完成", c)
@@ -55,7 +56,7 @@ func (a *EduadminApi) CompareEduPolicySims(c *gin.Context) {
 	}
 	resA, resB, summary, err := service.EduadminApp.CompareEduPolicySims(in.PlanA, in.PlanB)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"planA": resA, "planB": resB, "summary": summary}, "对比完成", c)

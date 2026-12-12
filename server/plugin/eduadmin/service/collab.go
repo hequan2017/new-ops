@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -94,14 +94,14 @@ type SchoolBudgetReport struct {
 // AnalyzeEduJointBudget 联合预算分析（多校聚合+统筹建议）
 func (s *EduadminService) AnalyzeEduJointBudget(year int) (*SchoolBudgetReport, error) {
 	if year < 2000 {
-		return nil, fmt.Errorf("[%d]年度必填", ErrCodeEduShareParam)
+		return nil, errx.New(ErrCodeEduShareParam, "年度必填")
 	}
-	var list []model.EduJointBudget
-	if err := global.GVA_DB.Where("year = ?", year).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.ListEduJointBudgets(s.dbh(), year)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询联合预算失败", err)
 	}
 	if len(list) == 0 {
-		return nil, fmt.Errorf("[%d]该年度无联合预算数据", ErrCodeEduShareNotFound)
+		return nil, errx.New(ErrCodeEduShareNotFound, "该年度无联合预算数据")
 	}
 	bases := map[string]float64{}
 	report := &SchoolBudgetReport{Year: year, SchoolTotals: map[string]float64{}}
@@ -128,63 +128,60 @@ func (s *EduadminService) AnalyzeEduJointBudget(year int) (*SchoolBudgetReport, 
 
 // ScheduleEduShareResource 资源调度申请
 func (s *EduadminService) ScheduleEduShareResource(id uint, applySchool string) (*model.EduShareResource, error) {
-	var res model.EduShareResource
-	if err := global.GVA_DB.First(&res, id).Error; err != nil {
-		return nil, fmt.Errorf("[%d]共享资源不存在", ErrCodeEduShareNotFound)
+	db := s.dbh()
+	res, err := s.repo.FindEduShareResourceByID(db, id)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduShareNotFound, "共享资源不存在")
 	}
-	ok, reason := scheduleCheck(&res, applySchool)
+	ok, reason := scheduleCheck(res, applySchool)
 	if !ok {
-		return nil, fmt.Errorf("[%d]%s", ErrCodeEduShareParam, reason)
+		return nil, errx.New(ErrCodeEduShareParam, reason)
 	}
-	if err := global.GVA_DB.Model(&res).Updates(map[string]any{
+	if err := s.repo.UpdateEduShareResourceColumns(db, res, map[string]any{
 		"capacity": res.Capacity - 1,
 		"status":   map[bool]string{true: "可共享", false: "占用"}[res.Capacity-1 > 0],
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "更新共享资源失败", err)
 	}
-	return &res, nil
+	return res, nil
 }
 
 // SaveEduShareResource 新建/更新共享资源
 func (s *EduadminService) SaveEduShareResource(in *model.EduShareResource) (*model.EduShareResource, error) {
 	if strings.TrimSpace(in.ResourceName) == "" || strings.TrimSpace(in.OwnerSchool) == "" {
-		return nil, fmt.Errorf("[%d]资源名与归属校必填", ErrCodeEduShareParam)
+		return nil, errx.New(ErrCodeEduShareParam, "资源名与归属校必填")
 	}
 	switch in.Category {
 	case "课程", "设备", "师资", "场地":
 	default:
-		return nil, fmt.Errorf("[%d]类别须为 课程/设备/师资/场地", ErrCodeEduShareParam)
+		return nil, errx.New(ErrCodeEduShareParam, "类别须为 课程/设备/师资/场地")
 	}
 	if in.Status == "" {
 		in.Status = "可共享"
 	}
 	if in.Status != "可共享" && in.Status != "占用" {
-		return nil, fmt.Errorf("[%d]状态须为 可共享/占用", ErrCodeEduShareParam)
+		return nil, errx.New(ErrCodeEduShareParam, "状态须为 可共享/占用")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduShareResource(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建共享资源失败", err)
 	}
 	return in, nil
 }
 
 // GetEduShareResources 共享资源列表
 func (s *EduadminService) GetEduShareResources(category string) ([]model.EduShareResource, error) {
-	db := global.GVA_DB.Model(&model.EduShareResource{})
-	if category != "" {
-		db = db.Where("category = ?", category)
+	list, err := s.repo.ListEduShareResources(s.dbh(), category)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询共享资源失败", err)
 	}
-	var list []model.EduShareResource
-	err := db.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetEduBestPractices 培训材料/最佳实践列表
 func (s *EduadminService) GetEduBestPractices(category string) ([]model.EduBestPractice, error) {
-	db := global.GVA_DB.Model(&model.EduBestPractice{})
-	if category != "" {
-		db = db.Where("category = ?", category)
+	list, err := s.repo.ListEduBestPractices(s.dbh(), category)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询最佳实践失败", err)
 	}
-	var list []model.EduBestPractice
-	err := db.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }

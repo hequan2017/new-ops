@@ -5,12 +5,11 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -39,34 +38,35 @@ func ticketDeadlineTime(createdAt time.Time, deadlineClass string) (time.Time, e
 
 // AddEduTicketTimeline 新增时间线
 func (s *EduadminService) AddEduTicketTimeline(in *model.EduTicketTimeline) (*model.EduTicketTimeline, error) {
-	var ticket model.EduTicket
-	if err := global.GVA_DB.First(&ticket, in.TicketId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]工单不存在", ErrCodeEduProgressParam)
+	if _, err := s.repo.FindEduTicket(s.dbh(), in.TicketId); err != nil {
+		return nil, errx.New(ErrCodeEduProgressParam, "工单不存在")
 	}
 	if strings.TrimSpace(in.Content) == "" || strings.TrimSpace(in.Dept) == "" {
-		return nil, fmt.Errorf("[%d]办理单位与进展说明必填", ErrCodeEduProgressParam)
+		return nil, errx.New(ErrCodeEduProgressParam, "办理单位与进展说明必填")
 	}
 	if in.OccurredAt == "" {
 		in.OccurredAt = time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduTicketTimeline(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建工单时间线失败", err)
 	}
 	return in, nil
 }
 
 // GetEduTicketTimelines 时间线列表（工单过滤，倒序）
 func (s *EduadminService) GetEduTicketTimelines(ticketId uint) ([]model.EduTicketTimeline, error) {
-	var list []model.EduTicketTimeline
-	err := global.GVA_DB.Where("ticket_id = ?", ticketId).Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	list, err := s.repo.EduTicketTimelineList(s.dbh(), ticketId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询工单时间线失败", err)
+	}
+	return list, nil
 }
 
 // ScanEduTicketOverdue 超时扫描（分派/办理态工单，临近/超时幂等督办落库）
 func (s *EduadminService) ScanEduTicketOverdue() ([]model.EduTicketUrge, error) {
-	var tickets []model.EduTicket
-	if err := global.GVA_DB.Where("status IN ?", []string{"分派", "办理"}).Limit(1000).Find(&tickets).Error; err != nil {
-		return nil, err
+	tickets, err := s.repo.EduTicketScanList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询工单失败", err)
 	}
 	now := time.Now()
 	cst := time.FixedZone("CST", 8*3600)
@@ -80,9 +80,10 @@ func (s *EduadminService) ScanEduTicketOverdue() ([]model.EduTicketUrge, error) 
 		if level == "" {
 			continue
 		}
-		var count int64
-		global.GVA_DB.Model(&model.EduTicketUrge{}).
-			Where("ticket_id = ? AND level = ?", t.ID, level).Count(&count)
+		count, err := s.repo.CountEduTicketUrge(s.dbh(), t.ID, level)
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "查询督办记录失败", err)
+		}
 		if count > 0 {
 			continue
 		}
@@ -91,8 +92,8 @@ func (s *EduadminService) ScanEduTicketOverdue() ([]model.EduTicketUrge, error) 
 			DeadlineAt: deadline.In(cst).Format("2006-01-02 15:04"),
 			UrgedAt:    now.In(cst).Format("2006-01-02 15:04"),
 		}
-		if err := global.GVA_DB.Create(&urge).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduTicketUrge(s.dbh(), &urge); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "落库督办记录失败", err)
 		}
 		created = append(created, urge)
 	}
@@ -101,14 +102,12 @@ func (s *EduadminService) ScanEduTicketOverdue() ([]model.EduTicketUrge, error) 
 
 // GetEduTicketUrges 督办记录列表
 func (s *EduadminService) GetEduTicketUrges(level string) ([]model.EduTicketUrge, error) {
-	db := global.GVA_DB.Model(&model.EduTicketUrge{})
 	if level != "" && level != "临近" && level != "超时" {
-		return nil, fmt.Errorf("[%d]等级须为 临近/超时", ErrCodeEduProgressParam)
+		return nil, errx.New(ErrCodeEduProgressParam, "等级须为 临近/超时")
 	}
-	if level != "" {
-		db = db.Where("level = ?", level)
+	list, err := s.repo.EduTicketUrgeList(s.dbh(), level)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询督办记录失败", err)
 	}
-	var list []model.EduTicketUrge
-	err := db.Order("id DESC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }

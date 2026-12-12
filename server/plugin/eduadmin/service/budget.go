@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -145,41 +145,43 @@ func comparePlans(planA, planB []deptAmount) planDiff {
 // SaveEduBudget 新建/更新预算
 func (s *EduadminService) SaveEduBudget(in *model.EduBudget) (*model.EduBudget, error) {
 	if strings.TrimSpace(in.Dept) == "" || in.Year < 2000 || in.Year > 2100 {
-		return nil, fmt.Errorf("[%d]部门与年度必填", ErrCodeEduBudgetParam)
+		return nil, errx.New(ErrCodeEduBudgetParam, "部门与年度必填")
 	}
-	var exist model.EduBudget
-	if err := global.GVA_DB.Where("year = ? AND dept = ?", in.Year, in.Dept).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Update("amount", in.Amount).Error
-		return &exist, err
+	db := s.dbh()
+	// 同年同部门已存在即改额，查找失败（含存储错误）一律走新建——保持原控制流
+	exist, err := s.repo.FindEduBudgetByYearDept(db, in.Year, in.Dept)
+	if err == nil {
+		if err := s.repo.UpdateEduBudgetAmount(db, exist, in.Amount); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新预算失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduBudget(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建预算失败", err)
 	}
 	return in, nil
 }
 
 // GetEduBudgets 预算列表（年度过滤，部门升序）
 func (s *EduadminService) GetEduBudgets(year int) ([]model.EduBudget, error) {
-	db := global.GVA_DB.Model(&model.EduBudget{})
-	if year > 0 {
-		db = db.Where("year = ?", year)
+	list, err := s.repo.ListEduBudgets(s.dbh(), year)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询预算列表失败", err)
 	}
-	var list []model.EduBudget
-	err := db.Order("year ASC, dept ASC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // AnalyzeEduBudget 部门预算同比分析
 func (s *EduadminService) AnalyzeEduBudget(dept string) ([]budgetDelta, error) {
 	if strings.TrimSpace(dept) == "" {
-		return nil, fmt.Errorf("[%d]部门必填", ErrCodeEduBudgetParam)
+		return nil, errx.New(ErrCodeEduBudgetParam, "部门必填")
 	}
-	var list []model.EduBudget
-	if err := global.GVA_DB.Where("dept = ?", dept).Order("year ASC").Limit(50).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.ListEduBudgetsByDept(s.dbh(), dept)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询部门预算失败", err)
 	}
 	if len(list) == 0 {
-		return nil, fmt.Errorf("[%d]该部门无预算数据", ErrCodeEduBudgetParam)
+		return nil, errx.New(ErrCodeEduBudgetParam, "该部门无预算数据")
 	}
 	return budgetTrend(list), nil
 }
@@ -187,15 +189,17 @@ func (s *EduadminService) AnalyzeEduBudget(dept string) ([]budgetDelta, error) {
 // SuggestEduBudget 分配建议（基于最近年度占比）
 func (s *EduadminService) SuggestEduBudget(total float64) ([]deptAmount, error) {
 	if total <= 0 {
-		return nil, fmt.Errorf("[%d]总预算须为正数", ErrCodeEduBudgetParam)
+		return nil, errx.New(ErrCodeEduBudgetParam, "总预算须为正数")
 	}
-	var latest int
-	if err := global.GVA_DB.Model(&model.EduBudget{}).Select("MAX(year) as latest").Scan(&latest).Error; err != nil || latest == 0 {
-		return nil, fmt.Errorf("[%d]库内无预算历史", ErrCodeEduBudgetParam)
+	db := s.dbh()
+	// 扫描失败与空表同判「无历史」——保持原控制流
+	latest, err := s.repo.LatestEduBudgetYear(db)
+	if err != nil || latest == 0 {
+		return nil, errx.New(ErrCodeEduBudgetParam, "库内无预算历史")
 	}
-	var list []model.EduBudget
-	if err := global.GVA_DB.Where("year = ?", latest).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.ListEduBudgetsByYear(db, latest)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询年度预算失败", err)
 	}
 	history := make([]deptAmount, 0, len(list))
 	for _, b := range list {
@@ -203,7 +207,7 @@ func (s *EduadminService) SuggestEduBudget(total float64) ([]deptAmount, error) 
 	}
 	out := suggestAllocation(history, total)
 	if out == nil {
-		return nil, fmt.Errorf("[%d]最近年度无可分配预算", ErrCodeEduBudgetParam)
+		return nil, errx.New(ErrCodeEduBudgetParam, "最近年度无可分配预算")
 	}
 	return out, nil
 }
@@ -211,7 +215,7 @@ func (s *EduadminService) SuggestEduBudget(total float64) ([]deptAmount, error) 
 // CompareEduBudgetPlans 方案对比
 func (s *EduadminService) CompareEduBudgetPlans(planA, planB []deptAmount) (planDiff, error) {
 	if len(planA) == 0 || len(planB) == 0 {
-		return planDiff{}, fmt.Errorf("[%d]两方案均须非空", ErrCodeEduBudgetParam)
+		return planDiff{}, errx.New(ErrCodeEduBudgetParam, "两方案均须非空")
 	}
 	return comparePlans(planA, planB), nil
 }

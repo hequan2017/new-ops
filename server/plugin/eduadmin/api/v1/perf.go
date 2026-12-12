@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduPerfRecord 保存绩效数据
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduPerfRecord(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduPerfRecord(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -52,7 +53,7 @@ func (a *EduadminApi) GetEduPerfRecords(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, total, err := service.EduadminApp.GetEduPerfRecords(c.Query("staffName"), year, page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -81,7 +82,7 @@ func (a *EduadminApi) GeneratePerfReport(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.GeneratePerfReport(in.StaffName, in.Year)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "生成成功", c)
@@ -104,7 +105,7 @@ func (a *EduadminApi) GetEduPerfReports(c *gin.Context) {
 	year, _ := strconv.Atoi(c.Query("year"))
 	list, total, err := service.EduadminApp.GetEduPerfReports(c.Query("staffName"), year, page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

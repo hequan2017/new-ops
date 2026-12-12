@@ -6,10 +6,9 @@ package service
 import (
 	"fmt"
 	"math"
-	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -41,9 +40,9 @@ func cashRiskLevel(balance, floor float64) string {
 func (s *EduadminService) ScanEduRisk(in RiskScanReq) ([]model.EduRiskAlert, error) {
 	created := make([]model.EduRiskAlert, 0)
 	// ①已支付发票金额 3σ 异常
-	var invoices []model.EduInvoice
-	if err := global.GVA_DB.Where("status = ?", "支付").Order("id ASC").Limit(2000).Find(&invoices).Error; err != nil {
-		return nil, err
+	invoices, err := s.repo.EduPaidInvoiceList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询已支付发票失败", err)
 	}
 	amounts := make([]float64, len(invoices))
 	for i, inv := range invoices {
@@ -53,7 +52,11 @@ func (s *EduadminService) ScanEduRisk(in RiskScanReq) ([]model.EduRiskAlert, err
 	for idx := range outliers {
 		inv := invoices[idx]
 		key := fmt.Sprintf("invoice:%s", inv.InvoiceNo)
-		if s.riskExists("支出异常", key) {
+		exists, err := s.riskExists("支出异常", key)
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "查询财务预警失败", err)
+		}
+		if exists {
 			continue
 		}
 		alert := model.EduRiskAlert{
@@ -61,27 +64,31 @@ func (s *EduadminService) ScanEduRisk(in RiskScanReq) ([]model.EduRiskAlert, err
 			Level: "高",
 			Detail: fmt.Sprintf("部门 %s 发票 %s 金额 %g 元偏离同批已支付金额 3σ", inv.Dept, inv.InvoiceNo, inv.Amount),
 		}
-		if err := global.GVA_DB.Create(&alert).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateEduRiskAlert(s.dbh(), &alert); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "落库财务预警失败", err)
 		}
 		created = append(created, alert)
 	}
 	// ②现金流阈值
 	if in.CashFloor > 0 {
 		if in.CashBalance < 0 {
-			return nil, fmt.Errorf("[%d]现金余额不可为负", ErrCodeEduRiskParam)
+			return nil, errx.New(ErrCodeEduRiskParam, "现金余额不可为负")
 		}
 		level := cashRiskLevel(in.CashBalance, in.CashFloor)
 		if level != "低" {
 			key := fmt.Sprintf("cash:%.0f", math.Floor(in.CashBalance))
-			if !s.riskExists("现金流不足", key) {
+			exists, err := s.riskExists("现金流不足", key)
+			if err != nil {
+				return nil, errx.Wrap(ErrCodeEduStore, "查询财务预警失败", err)
+			}
+			if !exists {
 				alert := model.EduRiskAlert{
 					Type: "现金流不足", RefKey: key, Value: in.CashBalance, Threshold: in.CashFloor,
 					Level:  level,
 					Detail: fmt.Sprintf("现金余额 %g 低于下限 %g（%.0f%%）", in.CashBalance, in.CashFloor, in.CashBalance/in.CashFloor*100),
 				}
-				if err := global.GVA_DB.Create(&alert).Error; err != nil {
-					return nil, err
+				if err := s.repo.CreateEduRiskAlert(s.dbh(), &alert); err != nil {
+					return nil, errx.Wrap(ErrCodeEduStore, "落库财务预警失败", err)
 				}
 				created = append(created, alert)
 			}
@@ -90,16 +97,19 @@ func (s *EduadminService) ScanEduRisk(in RiskScanReq) ([]model.EduRiskAlert, err
 	return created, nil
 }
 
-func (s *EduadminService) riskExists(alertType, refKey string) bool {
-	var count int64
-	global.GVA_DB.Model(&model.EduRiskAlert{}).Where("type = ? AND ref_key = ?", alertType, refKey).Count(&count)
-	return count > 0
+// riskExists 同类型同关联键预警是否已存在（幂等判定；查询错误上抛由调用方包装存储码）
+func (s *EduadminService) riskExists(alertType, refKey string) (bool, error) {
+	count, err := s.repo.CountEduRiskAlert(s.dbh(), alertType, refKey)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 // GetEduRiskAlerts 预警列表（类型/处理状态过滤，倒序分页）
 func (s *EduadminService) GetEduRiskAlerts(alertType string, handled string, page, pageSize int) ([]model.EduRiskAlert, int64, error) {
 	if alertType != "" && alertType != "支出异常" && alertType != "现金流不足" {
-		return nil, 0, fmt.Errorf("[%d]类型须为 支出异常/现金流不足", ErrCodeEduRiskParam)
+		return nil, 0, errx.New(ErrCodeEduRiskParam, "类型须为 支出异常/现金流不足")
 	}
 	if page < 1 {
 		page = 1
@@ -107,34 +117,21 @@ func (s *EduadminService) GetEduRiskAlerts(alertType string, handled string, pag
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduRiskAlert{})
-	if alertType != "" {
-		db = db.Where("type = ?", alertType)
+	list, total, err := s.repo.EduRiskAlertPage(s.dbh(), alertType, handled, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询财务预警失败", err)
 	}
-	if strings.TrimSpace(handled) != "" {
-		if handled == "yes" || handled == "true" {
-			db = db.Where("handled = ?", true)
-		} else if handled == "no" || handled == "false" {
-			db = db.Where("handled = ?", false)
-		}
-	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduRiskAlert
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // HandleEduRiskAlert 标记处理
 func (s *EduadminService) HandleEduRiskAlert(id uint) error {
-	res := global.GVA_DB.Model(&model.EduRiskAlert{}).Where("id = ?", id).Update("handled", true)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.HandleEduRiskAlert(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeEduStore, "标记预警处理失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]预警不存在", ErrCodeEduRiskParam)
+	if rows == 0 {
+		return errx.New(ErrCodeEduRiskParam, "预警不存在")
 	}
 	return nil
 }

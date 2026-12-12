@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -68,12 +68,12 @@ func admissionStrategy(alerts []model.EduRunAlert) string {
 
 // ScanEduRunWarning 办学预警扫描（幂等落库）
 func (s *EduadminService) ScanEduRunWarning() ([]model.EduRunAlert, string, error) {
-	var indexes []model.EduRunIndex
-	if err := global.GVA_DB.Order("id ASC").Limit(500).Find(&indexes).Error; err != nil {
-		return nil, "", err
+	indexes, err := s.repo.EduRunIndexList(s.dbh(), 0, 500)
+	if err != nil {
+		return nil, "", errx.Wrap(ErrCodeEduStore, "查询办学指标失败", err)
 	}
 	if len(indexes) == 0 {
-		return nil, "", fmt.Errorf("[%d]无办学指标数据", ErrCodeEduRunParam)
+		return nil, "", errx.New(ErrCodeEduRunParam, "无办学指标数据")
 	}
 	created := make([]model.EduRunAlert, 0)
 	for _, idx := range indexes {
@@ -81,8 +81,8 @@ func (s *EduadminService) ScanEduRunWarning() ([]model.EduRunAlert, string, erro
 		if level == "" {
 			continue
 		}
-		var exist model.EduRunAlert
-		if err := global.GVA_DB.Where("index_name = ? AND year = ?", idx.Name, idx.Year).First(&exist).Error; err == nil {
+		// 幂等：查到既有预警即跳过（沿用原口径——查询错误同样按未存在处理）
+		if _, err := s.repo.FindEduRunAlertByNameYear(s.dbh(), idx.Name, idx.Year); err == nil {
 			continue
 		}
 		alert := model.EduRunAlert{
@@ -90,8 +90,8 @@ func (s *EduadminService) ScanEduRunWarning() ([]model.EduRunAlert, string, erro
 			Value: idx.Value, Threshold: idx.Threshold,
 			Advice: envAdviceForRun(idx, level),
 		}
-		if err := global.GVA_DB.Create(&alert).Error; err != nil {
-			return nil, "", err
+		if err := s.repo.CreateEduRunAlert(s.dbh(), &alert); err != nil {
+			return nil, "", errx.Wrap(ErrCodeEduStore, "落库预警记录失败", err)
 		}
 		created = append(created, alert)
 	}
@@ -115,39 +115,37 @@ func envAdviceForRun(idx model.EduRunIndex, level string) string {
 // SaveEduRunIndex 新建/更新指标
 func (s *EduadminService) SaveEduRunIndex(in *model.EduRunIndex) (*model.EduRunIndex, error) {
 	if strings.TrimSpace(in.Name) == "" || in.Year < 2000 || in.Threshold <= 0 {
-		return nil, fmt.Errorf("[%d]指标名/年度/阈值必填", ErrCodeEduRunParam)
+		return nil, errx.New(ErrCodeEduRunParam, "指标名/年度/阈值必填")
 	}
-	var exist model.EduRunIndex
-	if err := global.GVA_DB.Where("name = ? AND year = ?", in.Name, in.Year).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	exist, err := s.repo.FindEduRunIndexByNameYear(s.dbh(), in.Name, in.Year)
+	if err == nil {
+		if err := s.repo.UpdateEduRunIndexColumns(s.dbh(), exist, map[string]any{
 			"value": in.Value, "threshold": in.Threshold, "higher_better": in.HigherBetter,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新办学指标失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduRunIndex(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建办学指标失败", err)
 	}
 	return in, nil
 }
 
 // GetEduRunIndexes 指标列表
 func (s *EduadminService) GetEduRunIndexes(year int) ([]model.EduRunIndex, error) {
-	db := global.GVA_DB.Model(&model.EduRunIndex{})
-	if year > 0 {
-		db = db.Where("year = ?", year)
+	list, err := s.repo.EduRunIndexList(s.dbh(), year, 200)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询办学指标列表失败", err)
 	}
-	var list []model.EduRunIndex
-	err := db.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetEduRunAlerts 预警列表
 func (s *EduadminService) GetEduRunAlerts(year int) ([]model.EduRunAlert, error) {
-	db := global.GVA_DB.Model(&model.EduRunAlert{})
-	if year > 0 {
-		db = db.Where("year = ?", year)
+	list, err := s.repo.EduRunAlertList(s.dbh(), year, 200)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询预警列表失败", err)
 	}
-	var list []model.EduRunAlert
-	err := db.Order("id DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }

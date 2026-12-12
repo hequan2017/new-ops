@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduEnergyRecord 新增能耗记录
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduEnergyRecord(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduEnergyRecord(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -46,7 +47,7 @@ func (a *EduadminApi) SaveEduEnergyRecord(c *gin.Context) {
 func (a *EduadminApi) GetEduEnergyRecords(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduEnergyRecords(c.Query("building"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -66,7 +67,7 @@ func (a *EduadminApi) AnalyzeEduEnergy(c *gin.Context) {
 	month, _ := strconv.Atoi(c.Query("month"))
 	usages, suggestions, err := service.EduadminApp.AnalyzeEduEnergy(year, month)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"usages": usages, "suggestions": suggestions}, "分析完成", c)

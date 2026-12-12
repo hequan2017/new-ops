@@ -4,11 +4,9 @@
 package service
 
 import (
-	"fmt"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -53,11 +51,11 @@ type DashboardStats struct {
 // GetEduDashboard 驾驶舱聚合（钻取参数：domain/source/month）
 func (s *EduadminService) GetEduDashboard(domain, source, month string) (*DashboardStats, error) {
 	if domain != "" && !ValidEduDomain(domain) {
-		return nil, fmt.Errorf("[%d]域须为人事/财务/资产/后勤", ErrCodeEduDashboardParam)
+		return nil, errx.New(ErrCodeEduDashboardParam, "域须为人事/财务/资产/后勤")
 	}
 	if month != "" {
 		if _, err := time.ParseInLocation("2006-01", month, time.Local); err != nil {
-			return nil, fmt.Errorf("[%d]月份格式须为 yyyy-MM", ErrCodeEduDashboardParam)
+			return nil, errx.New(ErrCodeEduDashboardParam, "月份格式须为 yyyy-MM")
 		}
 	}
 	st := &DashboardStats{
@@ -65,46 +63,29 @@ func (s *EduadminService) GetEduDashboard(domain, source, month string) (*Dashbo
 		SourceCounts: map[string]int64{},
 		MonthCounts:  map[string]int64{},
 	}
-	db := global.GVA_DB.Model(&model.EduRecord{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
-	}
-	if source != "" {
-		db = db.Where("source LIKE ?", "%"+source+"%")
-	}
+	db := s.dbh()
 	// 四域计数
-	var rows []struct {
-		Domain string
-		Cnt    int64
-	}
-	if err := db.Select("domain, COUNT(*) as cnt").Where("deleted_at IS NULL").Group("domain").Find(&rows).Error; err != nil {
-		return nil, err
+	rows, err := s.repo.EduDashboardDomainCounts(db, domain, source)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询域计数失败", err)
 	}
 	for _, r := range rows {
 		st.DomainCounts[r.Domain] = r.Cnt
 		st.Total += r.Cnt
 	}
 	// 来源分布
-	var srcRows []struct {
-		Source string
-		Cnt    int64
-	}
-	if err := db.Select("source, COUNT(*) as cnt").Where("deleted_at IS NULL").Group("source").Find(&srcRows).Error; err != nil {
-		return nil, err
+	srcRows, err := s.repo.EduDashboardSourceCounts(db, domain, source)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询来源分布失败", err)
 	}
 	for _, r := range srcRows {
 		st.SourceCounts[r.Source] = r.Cnt
 	}
 	// 趋势：有 month 钻取时按月聚合近 6 个月，否则近 7 日补零
 	if month != "" {
-		var monthRows []struct {
-			Month string
-			Cnt   int64
-		}
-		if err := db.Select("DATE_FORMAT(created_at, '%Y-%m') as month, COUNT(*) as cnt").
-			Where("deleted_at IS NULL AND created_at >= ?", month+"-01").
-			Group("DATE_FORMAT(created_at, '%Y-%m')").Find(&monthRows).Error; err != nil {
-			return nil, err
+		monthRows, err := s.repo.EduDashboardMonthCounts(db, domain, source, month)
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "查询月度聚合失败", err)
 		}
 		base, _ := time.ParseInLocation("2006-01", month, time.Local)
 		for i := 0; i < 6; i++ {
@@ -118,15 +99,9 @@ func (s *EduadminService) GetEduDashboard(domain, source, month string) (*Dashbo
 			st.MonthCounts[key] = cnt
 		}
 	} else {
-		var trendRows []struct {
-			Day string
-			Cnt int64
-		}
-		weekAgo := time.Now().AddDate(0, 0, -6)
-		if err := db.Select("DATE(created_at) as day, COUNT(*) as cnt").
-			Where("deleted_at IS NULL AND created_at > ?", weekAgo).
-			Group("DATE(created_at)").Find(&trendRows).Error; err != nil {
-			return nil, err
+		trendRows, err := s.repo.EduDashboardTrendCounts(db, domain, source, time.Now().AddDate(0, 0, -6))
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "查询趋势聚合失败", err)
 		}
 		st.Trend = buildEduTrend(trendRows, 7)
 	}

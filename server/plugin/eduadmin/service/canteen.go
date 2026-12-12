@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -31,7 +31,7 @@ type mealForecast struct {
 func weekdayOf(date string) (time.Weekday, error) {
 	t, err := time.ParseInLocation("2006-01-02", date, time.Local)
 	if err != nil {
-		return 0, fmt.Errorf("[%d]日期格式须为 yyyy-mm-dd", ErrCodeEduMealParam)
+		return 0, errx.New(ErrCodeEduMealParam, "日期格式须为 yyyy-mm-dd")
 	}
 	return t.Weekday(), nil
 }
@@ -102,12 +102,12 @@ func (s *EduadminService) ForecastEduMeals(date string) (*mealForecast, error) {
 	if err != nil {
 		return nil, err
 	}
-	var records []model.EduMealRecord
-	if err := global.GVA_DB.Order("id ASC").Limit(5000).Find(&records).Error; err != nil {
-		return nil, err
+	records, err := s.repo.EduMealRecordListAll(s.dbh(), 5000)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询消费记录失败", err)
 	}
 	if len(records) == 0 {
-		return nil, fmt.Errorf("[%d]无一卡通消费数据", ErrCodeEduMealParam)
+		return nil, errx.New(ErrCodeEduMealParam, "无一卡通消费数据")
 	}
 	fc := &mealForecast{
 		Date: date, Weekday: weekdayName(wd),
@@ -151,29 +151,27 @@ func (s *EduadminService) SaveEduMealRecord(in *model.EduMealRecord) (*model.Edu
 		return nil, err
 	}
 	if strings.TrimSpace(in.Stall) == "" {
-		return nil, fmt.Errorf("[%d]档口必填", ErrCodeEduMealParam)
+		return nil, errx.New(ErrCodeEduMealParam, "档口必填")
 	}
 	switch in.MealTime {
 	case "早餐", "午餐", "晚餐":
 	default:
-		return nil, fmt.Errorf("[%d]餐段须为 早餐/午餐/晚餐", ErrCodeEduMealParam)
+		return nil, errx.New(ErrCodeEduMealParam, "餐段须为 早餐/午餐/晚餐")
 	}
 	if in.Count < 0 || in.Amount < 0 {
-		return nil, fmt.Errorf("[%d]人次与金额不可为负", ErrCodeEduMealParam)
+		return nil, errx.New(ErrCodeEduMealParam, "人次与金额不可为负")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduMealRecord(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "落库消费记录失败", err)
 	}
 	return in, nil
 }
 
 // GetEduMealRecords 消费记录列表（日期过滤）
 func (s *EduadminService) GetEduMealRecords(date string) ([]model.EduMealRecord, error) {
-	db := global.GVA_DB.Model(&model.EduMealRecord{})
-	if date != "" {
-		db = db.Where("date = ?", date)
+	list, err := s.repo.EduMealRecordList(s.dbh(), date, 500)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询消费记录列表失败", err)
 	}
-	var list []model.EduMealRecord
-	err := db.Order("date DESC").Limit(500).Find(&list).Error
-	return list, err
+	return list, nil
 }

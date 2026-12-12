@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduTalentStat 保存年度统计
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduTalentStat(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduTalentStat(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -45,7 +46,7 @@ func (a *EduadminApi) SaveEduTalentStat(c *gin.Context) {
 func (a *EduadminApi) GetEduTalentStats(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduTalentStats()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -63,7 +64,7 @@ func (a *EduadminApi) ForecastTalent(c *gin.Context) {
 	years, _ := strconv.Atoi(c.DefaultQuery("years", "3"))
 	out, err := service.EduadminApp.ForecastTalent(years)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "预测完成", c)

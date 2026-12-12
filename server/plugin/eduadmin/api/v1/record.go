@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // eduImportReq 导入请求
@@ -35,7 +36,7 @@ func (a *EduadminApi) SaveEduRecord(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduRecord(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -58,7 +59,7 @@ func (a *EduadminApi) ImportEduRecords(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.ImportEduRecords(in.Format, in.Content)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "导入完成", c)
@@ -80,7 +81,7 @@ func (a *EduadminApi) GetEduRecords(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduRecords(c.Query("domain"), c.Query("source"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -101,7 +102,7 @@ func (a *EduadminApi) DeleteEduRecord(c *gin.Context) {
 		return
 	}
 	if err := service.EduadminApp.DeleteEduRecord(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

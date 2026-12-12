@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -18,7 +18,7 @@ const ErrCodeEduTalentParam = 2811
 // linearRegression 一元线性回归正规方程（纯函数，测试锚点）：y = slope*x + intercept
 func linearRegression(x, y []float64) (slope, intercept float64, err error) {
 	if len(x) != len(y) || len(x) < 2 {
-		return 0, 0, fmt.Errorf("[%d]时序样本须 ≥2 且等长", ErrCodeEduTalentParam)
+		return 0, 0, errx.New(ErrCodeEduTalentParam, "时序样本须 ≥2 且等长")
 	}
 	n := float64(len(x))
 	var sx, sy, sxx, sxy float64
@@ -70,12 +70,12 @@ func (s *EduadminService) ForecastTalent(years int) (*TalentForecast, error) {
 	if years < 1 || years > 10 {
 		years = 3
 	}
-	var stats []model.EduTalentStat
-	if err := global.GVA_DB.Order("year ASC").Limit(50).Find(&stats).Error; err != nil {
-		return nil, err
+	stats, err := s.repo.EduTalentStatList(s.dbh(), 50)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询人才年度统计失败", err)
 	}
 	if len(stats) < 2 {
-		return nil, fmt.Errorf("[%d]历史年度数据须 ≥2 条方可回归", ErrCodeEduTalentParam)
+		return nil, errx.New(ErrCodeEduTalentParam, "历史年度数据须 ≥2 条方可回归")
 	}
 	xs := make([]float64, len(stats))
 	ys := make([]float64, len(stats))
@@ -160,24 +160,28 @@ func talentSuggestions(turnoverMA, growth float64, forecastHead, currentHead int
 // SaveEduTalentStat 新建/更新年度统计
 func (s *EduadminService) SaveEduTalentStat(in *model.EduTalentStat) (*model.EduTalentStat, error) {
 	if in.Year < 2000 || in.Year > 2100 {
-		return nil, fmt.Errorf("[%d]年度须在 2000-2100", ErrCodeEduTalentParam)
+		return nil, errx.New(ErrCodeEduTalentParam, "年度须在 2000-2100")
 	}
-	var exist model.EduTalentStat
-	if err := global.GVA_DB.Where("year = ?", in.Year).First(&exist).Error; err == nil {
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	exist, err := s.repo.FindEduTalentStatByYear(s.dbh(), in.Year)
+	if err == nil {
+		if err := s.repo.UpdateEduTalentStatColumns(s.dbh(), exist, map[string]any{
 			"new_hires": in.NewHires, "departures": in.Departures, "headcount": in.Headcount,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新年度统计失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduTalentStat(s.dbh(), in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建年度统计失败", err)
 	}
 	return in, nil
 }
 
 // GetEduTalentStats 年度统计列表（升序）
 func (s *EduadminService) GetEduTalentStats() ([]model.EduTalentStat, error) {
-	var list []model.EduTalentStat
-	err := global.GVA_DB.Order("year ASC").Limit(100).Find(&list).Error
-	return list, err
+	list, err := s.repo.EduTalentStatList(s.dbh(), 100)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询年度统计列表失败", err)
+	}
+	return list, nil
 }

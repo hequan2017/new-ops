@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // ScanEduRisk 风险扫描
@@ -28,7 +29,7 @@ func (a *EduadminApi) ScanEduRisk(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.ScanEduRisk(in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "扫描完成", c)
@@ -50,7 +51,7 @@ func (a *EduadminApi) GetEduRiskAlerts(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduRiskAlerts(c.Query("type"), c.Query("handled"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -67,7 +68,7 @@ func (a *EduadminApi) GetEduRiskAlerts(c *gin.Context) {
 func (a *EduadminApi) HandleEduRiskAlert(c *gin.Context) {
 	id, _ := strconv.ParseUint(c.Query("id"), 10, 64)
 	if err := service.EduadminApp.HandleEduRiskAlert(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("处理成功", c)

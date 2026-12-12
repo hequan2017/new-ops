@@ -6,6 +6,8 @@ package service
 
 import (
 	"fmt"
+
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -36,13 +38,13 @@ type SimResult struct {
 // simulateFinance 财务影响模拟（纯函数，测试锚点）
 func simulateFinance(in SimInput) (*SimResult, error) {
 	if in.BaseBudget <= 0 {
-		return nil, fmt.Errorf("[%d]基期预算须为正数", ErrCodeEduSimParam)
+		return nil, errx.New(ErrCodeEduSimParam, "基期预算须为正数")
 	}
 	if in.BudgetChangeRate < -1 || in.BudgetChangeRate > 1 {
-		return nil, fmt.Errorf("[%d]预算增减率须在 [-1,1]", ErrCodeEduSimParam)
+		return nil, errx.New(ErrCodeEduSimParam, "预算增减率须在 [-1,1]")
 	}
 	if in.FeeRateChange < -0.5 || in.FeeRateChange > 0.5 {
-		return nil, fmt.Errorf("[%d]费率调整幅度须在 [-0.5,0.5]", ErrCodeEduSimParam)
+		return nil, errx.New(ErrCodeEduSimParam, "费率调整幅度须在 [-0.5,0.5]")
 	}
 	elasticity := in.Elasticity
 	if elasticity <= 0 {

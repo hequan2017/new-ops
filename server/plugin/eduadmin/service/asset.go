@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -47,16 +47,17 @@ func maintenancePlan(level, assetName string) string {
 
 // PredictAssetFault 故障预测（读数+判定+计划落库，按设备幂等覆盖）
 func (s *EduadminService) PredictAssetFault(assetId uint) (*model.EduMaintPlan, error) {
-	var asset model.EduAsset
-	if err := global.GVA_DB.First(&asset, assetId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]设备不存在", ErrCodeEduAssetNotFound)
+	db := s.dbh()
+	asset, err := s.repo.FindEduAssetByID(db, assetId)
+	if err != nil {
+		return nil, errx.New(ErrCodeEduAssetNotFound, "设备不存在")
 	}
-	var readings []model.EduSensorReading
-	if err := global.GVA_DB.Where("asset_id = ?", assetId).Order("id ASC").Limit(200).Find(&readings).Error; err != nil {
-		return nil, err
+	readings, err := s.repo.ListEduSensorReadings(db, assetId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询传感器读数失败", err)
 	}
 	if len(readings) < 2 {
-		return nil, fmt.Errorf("[%d]传感器读数须 ≥2 条方可预测", ErrCodeEduAssetParam)
+		return nil, errx.New(ErrCodeEduAssetParam, "传感器读数须 ≥2 条方可预测")
 	}
 	xs := make([]float64, len(readings))
 	ys := make([]float64, len(readings))
@@ -74,17 +75,18 @@ func (s *EduadminService) PredictAssetFault(assetId uint) (*model.EduMaintPlan, 
 		AssetId: assetId, Level: level, Slope: round2(slope), Latest: latest,
 		Plan: maintenancePlan(level, asset.Name),
 	}
-	var exist model.EduMaintPlan
-	if err := global.GVA_DB.Where("asset_id = ?", assetId).First(&exist).Error; err == nil {
-		if err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+	// 查找成功即覆盖更新，查找失败（含存储错误）一律走新建——保持原控制流
+	exist, err := s.repo.FindEduMaintPlanByAsset(db, assetId)
+	if err == nil {
+		if err := s.repo.UpdateEduMaintPlanColumns(db, exist, map[string]any{
 			"level": level, "slope": plan.Slope, "latest": latest, "plan": plan.Plan,
-		}).Error; err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新维护计划失败", err)
 		}
-		return &exist, nil
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(&plan).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduMaintPlan(db, &plan); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建维护计划失败", err)
 	}
 	return &plan, nil
 }
@@ -92,49 +94,56 @@ func (s *EduadminService) PredictAssetFault(assetId uint) (*model.EduMaintPlan, 
 // SaveEduAsset 新建/更新设备
 func (s *EduadminService) SaveEduAsset(in *model.EduAsset) (*model.EduAsset, error) {
 	if strings.TrimSpace(in.Name) == "" || in.Threshold <= 0 {
-		return nil, fmt.Errorf("[%d]设备名与阈值必填", ErrCodeEduAssetParam)
+		return nil, errx.New(ErrCodeEduAssetParam, "设备名与阈值必填")
 	}
+	db := s.dbh()
 	if in.ID > 0 {
-		var exist model.EduAsset
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]设备不存在", ErrCodeEduAssetNotFound)
+		exist, err := s.repo.FindEduAssetByID(db, in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduAssetNotFound, "设备不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduAssetColumns(db, exist, map[string]any{
 			"name": in.Name, "location": in.Location, "metric": in.Metric, "threshold": in.Threshold,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新设备失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduAsset(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建设备失败", err)
 	}
 	return in, nil
 }
 
 // GetEduAssets 设备列表
 func (s *EduadminService) GetEduAssets() ([]model.EduAsset, error) {
-	var list []model.EduAsset
-	err := global.GVA_DB.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListEduAssets(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询设备列表失败", err)
+	}
+	return list, nil
 }
 
 // AddEduSensorReading 新增读数
 func (s *EduadminService) AddEduSensorReading(in *model.EduSensorReading) (*model.EduSensorReading, error) {
-	var asset model.EduAsset
-	if err := global.GVA_DB.First(&asset, in.AssetId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]设备不存在", ErrCodeEduAssetNotFound)
+	db := s.dbh()
+	if _, err := s.repo.FindEduAssetByID(db, in.AssetId); err != nil {
+		return nil, errx.New(ErrCodeEduAssetNotFound, "设备不存在")
 	}
 	if in.RecordedAt == "" {
-		return nil, fmt.Errorf("[%d]采集时间必填", ErrCodeEduAssetParam)
+		return nil, errx.New(ErrCodeEduAssetParam, "采集时间必填")
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduSensorReading(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建读数失败", err)
 	}
 	return in, nil
 }
 
 // GetEduMaintPlans 维护计划列表
 func (s *EduadminService) GetEduMaintPlans() ([]model.EduMaintPlan, error) {
-	var list []model.EduMaintPlan
-	err := global.GVA_DB.Order("id ASC").Limit(200).Find(&list).Error
-	return list, err
+	list, err := s.repo.ListEduMaintPlans(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询维护计划列表失败", err)
+	}
+	return list, nil
 }

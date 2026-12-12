@@ -4,12 +4,11 @@
 package service
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -65,21 +64,17 @@ func rankAuditItems(list []model.EduAuditItem, query string) []auditHit {
 // SearchEduAudit 审计知识检索（域过滤 + bigram 打分，辅助审计与内控信息化）
 func (s *EduadminService) SearchEduAudit(query, domain string, topK int) ([]auditHit, error) {
 	if strings.TrimSpace(query) == "" {
-		return nil, fmt.Errorf("[%d]检索词必填", ErrCodeEduAuditParam)
+		return nil, errx.New(ErrCodeEduAuditParam, "检索词必填")
 	}
 	if domain != "" && !ValidEduAuditDomain(domain) {
-		return nil, fmt.Errorf("[%d]域须为 财务/采购/人事/资产/工程/数据安全", ErrCodeEduAuditParam)
+		return nil, errx.New(ErrCodeEduAuditParam, "域须为 财务/采购/人事/资产/工程/数据安全")
 	}
 	if topK < 1 || topK > 50 {
 		topK = 5
 	}
-	db := global.GVA_DB.Model(&model.EduAuditItem{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
-	}
-	var list []model.EduAuditItem
-	if err := db.Limit(2000).Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.SearchEduAuditItems(s.dbh(), domain)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询审计条目失败", err)
 	}
 	hits := rankAuditItems(list, query)
 	if len(hits) > topK {
@@ -91,21 +86,24 @@ func (s *EduadminService) SearchEduAudit(query, domain string, topK int) ([]audi
 // SaveEduAuditItem 新建/更新条目
 func (s *EduadminService) SaveEduAuditItem(in *model.EduAuditItem) (*model.EduAuditItem, error) {
 	if strings.TrimSpace(in.Title) == "" || !ValidEduAuditDomain(in.Domain) {
-		return nil, fmt.Errorf("[%d]标题必填且域须在白名单内", ErrCodeEduAuditParam)
+		return nil, errx.New(ErrCodeEduAuditParam, "标题必填且域须在白名单内")
 	}
+	db := s.dbh()
 	if in.ID > 0 {
-		var exist model.EduAuditItem
-		if err := global.GVA_DB.First(&exist, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]条目不存在", ErrCodeEduAuditNotFound)
+		exist, err := s.repo.FindEduAuditItemByID(db, in.ID)
+		if err != nil {
+			return nil, errx.New(ErrCodeEduAuditNotFound, "条目不存在")
 		}
-		err := global.GVA_DB.Model(&exist).Updates(map[string]any{
+		if err := s.repo.UpdateEduAuditItemColumns(db, exist, map[string]any{
 			"domain": in.Domain, "title": in.Title,
 			"risk_points": in.RiskPoints, "control_advice": in.ControlAdvice,
-		}).Error
-		return &exist, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "更新审计条目失败", err)
+		}
+		return exist, nil
 	}
-	if err := global.GVA_DB.Create(in).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateEduAuditItem(db, in); err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "创建审计条目失败", err)
 	}
 	return in, nil
 }
@@ -113,7 +111,7 @@ func (s *EduadminService) SaveEduAuditItem(in *model.EduAuditItem) (*model.EduAu
 // GetEduAuditItems 条目列表（域过滤，倒序分页）
 func (s *EduadminService) GetEduAuditItems(domain string, page, pageSize int) ([]model.EduAuditItem, int64, error) {
 	if domain != "" && !ValidEduAuditDomain(domain) {
-		return nil, 0, fmt.Errorf("[%d]域须为 财务/采购/人事/资产/工程/数据安全", ErrCodeEduAuditParam)
+		return nil, 0, errx.New(ErrCodeEduAuditParam, "域须为 财务/采购/人事/资产/工程/数据安全")
 	}
 	if page < 1 {
 		page = 1
@@ -121,15 +119,9 @@ func (s *EduadminService) GetEduAuditItems(domain string, page, pageSize int) ([
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduAuditItem{})
-	if domain != "" {
-		db = db.Where("domain = ?", domain)
+	list, total, err := s.repo.PageEduAuditItems(s.dbh(), domain, (page-1)*pageSize, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询审计条目失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduAuditItem
-	err := db.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

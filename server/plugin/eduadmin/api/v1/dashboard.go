@@ -7,6 +7,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetEduDashboard 驾驶舱
@@ -22,7 +23,7 @@ import (
 func (a *EduadminApi) GetEduDashboard(c *gin.Context) {
 	out, err := service.EduadminApp.GetEduDashboard(c.Query("domain"), c.Query("source"), c.Query("month"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)

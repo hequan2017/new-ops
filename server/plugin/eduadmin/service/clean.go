@@ -6,14 +6,13 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
 	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -75,7 +74,7 @@ func fillMissing(rows []map[string]any, fields []string, strategy string) (int, 
 		}
 	}
 	if !valid {
-		return 0, fmt.Errorf("[%d]填充策略须为 均值/前值", ErrCodeEduClean)
+		return 0, errx.New(ErrCodeEduClean, "填充策略须为 均值/前值")
 	}
 	filled := 0
 	for _, field := range fields {
@@ -159,17 +158,17 @@ type eduRow struct {
 // CleanEduRecords 批量清洗（域过滤；dry 试运行不改库）
 func (s *EduadminService) CleanEduRecords(in CleanReq) (map[string]any, error) {
 	if !ValidEduDomain(in.Domain) {
-		return nil, fmt.Errorf("[%d]域须为人事/财务/资产/后勤", ErrCodeEduClean)
+		return nil, errx.New(ErrCodeEduClean, "域须为人事/财务/资产/后勤")
 	}
 	if len(in.Fields) == 0 {
-		return nil, fmt.Errorf("[%d]数值字段列表必填", ErrCodeEduClean)
+		return nil, errx.New(ErrCodeEduClean, "数值字段列表必填")
 	}
 	if in.Strategy == "" {
 		in.Strategy = "均值"
 	}
-	var records []model.EduRecord
-	if err := global.GVA_DB.Where("domain = ?", in.Domain).Order("id ASC").Limit(5000).Find(&records).Error; err != nil {
-		return nil, err
+	records, err := s.repo.ListEduRecordsForClean(s.dbh(), in.Domain)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询数据记录失败", err)
 	}
 	rows := make([]eduRow, 0, len(records))
 	mojibake := make([]uint, 0)
@@ -215,10 +214,13 @@ func (s *EduadminService) CleanEduRecords(in CleanReq) (map[string]any, error) {
 	}
 	if !in.DryRun {
 		for i := range rows {
-			b, _ := json.Marshal(rows[i].row)
-			if err := global.GVA_DB.Model(&model.EduRecord{}).Where("id = ?", rows[i].rec.ID).
-				Update("payload_json", string(b)).Error; err != nil {
-				return nil, err
+			// 序列化结果即主写入内容，失败会使 payload 落成空值，故显式接错
+			b, merr := json.Marshal(rows[i].row)
+			if merr != nil {
+				return nil, errx.Wrap(ErrCodeEduStore, "清洗结果序列化失败", merr)
+			}
+			if err := s.repo.UpdateEduRecordPayload(s.dbh(), rows[i].rec.ID, string(b)); err != nil {
+				return nil, errx.Wrap(ErrCodeEduStore, "回写清洗结果失败", err)
 			}
 		}
 	}

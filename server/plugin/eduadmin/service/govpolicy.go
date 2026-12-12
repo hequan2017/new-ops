@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -48,7 +48,7 @@ type govPolicyRow struct {
 func parseGovPolicy(body []byte) ([]govPolicyRow, error) {
 	var rows []govPolicyRow
 	if err := json.Unmarshal(body, &rows); err != nil {
-		return nil, fmt.Errorf("[%d]负载须为 [{title,url,publishedAt}] 数组: %v", ErrCodeEduGovParam, err)
+		return nil, errx.New(ErrCodeEduGovParam, fmt.Sprintf("负载须为 [{title,url,publishedAt}] 数组: %v", err))
 	}
 	return rows, nil
 }
@@ -67,19 +67,19 @@ func govFetchedAt() string {
 // PullEduGovPolicy 拉取政策条目（HTTP GET→解析→哈希幂等入库）
 func (s *EduadminService) PullEduGovPolicy(source, endpoint string) (map[string]any, error) {
 	if !ValidEduGovSource(source) {
-		return nil, fmt.Errorf("[%d]来源须为 教育部/上海市教委", ErrCodeEduGovParam)
+		return nil, errx.New(ErrCodeEduGovParam, "来源须为 教育部/上海市教委")
 	}
 	if strings.TrimSpace(endpoint) == "" {
-		return nil, fmt.Errorf("[%d]端点必填", ErrCodeEduGovParam)
+		return nil, errx.New(ErrCodeEduGovParam, "端点必填")
 	}
 	resp, err := http.Get(endpoint)
 	if err != nil {
-		return nil, fmt.Errorf("[%d]拉取失败: %v", ErrCodeEduGovParam, err)
+		return nil, errx.New(ErrCodeEduGovParam, fmt.Sprintf("拉取失败: %v", err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("[%d]拉取响应异常: status=%d", ErrCodeEduGovParam, resp.StatusCode)
+		return nil, errx.New(ErrCodeEduGovParam, fmt.Sprintf("拉取响应异常: status=%d", resp.StatusCode))
 	}
 	rows, err := parseGovPolicy(body)
 	if err != nil {
@@ -93,8 +93,10 @@ func (s *EduadminService) PullEduGovPolicy(source, endpoint string) (map[string]
 			continue
 		}
 		hash := govContentHash(r.Title, r.Url)
-		var count int64
-		global.GVA_DB.Model(&model.EduGovPolicy{}).Where("content_hash = ?", hash).Count(&count)
+		count, err := s.repo.EduGovPolicyCountByHash(s.dbh(), hash)
+		if err != nil {
+			return nil, errx.Wrap(ErrCodeEduStore, "查询政策条目失败", err)
+		}
 		if count > 0 {
 			skipped++
 			continue
@@ -103,8 +105,8 @@ func (s *EduadminService) PullEduGovPolicy(source, endpoint string) (map[string]
 			Title: r.Title, Source: source, Url: r.Url,
 			PublishedAt: r.PublishedAt, FetchedAt: fetchedAt, ContentHash: hash,
 		}
-		if err := global.GVA_DB.Create(&rec).Error; err != nil {
-			failed++
+		if err := s.repo.CreateEduGovPolicy(s.dbh(), &rec); err != nil {
+			failed++ // 单条落库失败按原口径计入 failed 继续导入，不中断整批
 			continue
 		}
 		inserted++
@@ -118,7 +120,7 @@ func (s *EduadminService) PullEduGovPolicy(source, endpoint string) (map[string]
 // GetEduGovPolicies 政策列表（来源过滤，发布时间倒序分页）
 func (s *EduadminService) GetEduGovPolicies(source string, page, pageSize int) ([]model.EduGovPolicy, int64, error) {
 	if source != "" && !ValidEduGovSource(source) {
-		return nil, 0, fmt.Errorf("[%d]来源须为 教育部/上海市教委", ErrCodeEduGovParam)
+		return nil, 0, errx.New(ErrCodeEduGovParam, "来源须为 教育部/上海市教委")
 	}
 	if page < 1 {
 		page = 1
@@ -126,15 +128,9 @@ func (s *EduadminService) GetEduGovPolicies(source string, page, pageSize int) (
 	if pageSize < 1 || pageSize > 200 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.EduGovPolicy{})
-	if source != "" {
-		db = db.Where("source = ?", source)
+	list, total, err := s.repo.EduGovPolicyList(s.dbh(), source, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeEduStore, "查询政策条目失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.EduGovPolicy
-	err := db.Order("published_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

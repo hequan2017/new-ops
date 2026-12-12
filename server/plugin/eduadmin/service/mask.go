@@ -8,13 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"math"
 	"regexp"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（eduadmin 段 2800-2899）
@@ -85,7 +83,7 @@ func MaskPayload(payloadJSON string) (*MaskResult, error) {
 	dec := json.NewDecoder(strings.NewReader(payloadJSON))
 	dec.UseNumber()
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("[%d]payload 须为 JSON 对象", ErrCodeEduMask)
+		return nil, errx.New(ErrCodeEduMask, "payload 须为 JSON 对象")
 	}
 	hashed := make([]string, 0)
 	amounts := make([]string, 0)
@@ -116,11 +114,11 @@ func MaskPayload(payloadJSON string) (*MaskResult, error) {
 // MaskEduRecordBatch 批量预览：对域内记录做脱敏预览（dry，不落库）
 func (s *EduadminService) MaskEduRecordBatch(domain string) ([]map[string]any, error) {
 	if !ValidEduDomain(domain) {
-		return nil, fmt.Errorf("[%d]域须为人事/财务/资产/后勤", ErrCodeEduMask)
+		return nil, errx.New(ErrCodeEduMask, "域须为人事/财务/资产/后勤")
 	}
-	var records []model.EduRecord
-	if err := global.GVA_DB.Where("domain = ?", domain).Order("id ASC").Limit(500).Find(&records).Error; err != nil {
-		return nil, err
+	records, err := s.repo.EduRecordListByDomain(s.dbh(), domain)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeEduStore, "查询域内记录失败", err)
 	}
 	out := make([]map[string]any, 0, len(records))
 	for _, rec := range records {

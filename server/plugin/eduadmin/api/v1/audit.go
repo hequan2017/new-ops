@@ -10,6 +10,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduAuditItem 保存条目
@@ -29,7 +30,7 @@ func (a *EduadminApi) SaveEduAuditItem(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduAuditItem(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -50,7 +51,7 @@ func (a *EduadminApi) GetEduAuditItems(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.EduadminApp.GetEduAuditItems(c.Query("domain"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -70,7 +71,7 @@ func (a *EduadminApi) SearchEduAudit(c *gin.Context) {
 	topK, _ := strconv.Atoi(c.DefaultQuery("topK", "5"))
 	hits, err := service.EduadminApp.SearchEduAudit(c.Query("query"), c.Query("domain"), topK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(hits, "检索成功", c)

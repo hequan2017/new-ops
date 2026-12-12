@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/model"
 	"github.com/hequan2017/new-ops/server/plugin/eduadmin/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // SaveEduPurchase 保存采购记录
@@ -27,7 +28,7 @@ func (a *EduadminApi) SaveEduPurchase(c *gin.Context) {
 	}
 	out, err := service.EduadminApp.SaveEduPurchase(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -44,7 +45,7 @@ func (a *EduadminApi) SaveEduPurchase(c *gin.Context) {
 func (a *EduadminApi) GetEduPurchases(c *gin.Context) {
 	list, err := service.EduadminApp.GetEduPurchases(c.Query("item"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -61,7 +62,7 @@ func (a *EduadminApi) GetEduPurchases(c *gin.Context) {
 func (a *EduadminApi) SuggestEduPurchase(c *gin.Context) {
 	out, err := service.EduadminApp.SuggestEduPurchase(c.Query("item"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(out, "建议完成", c)
