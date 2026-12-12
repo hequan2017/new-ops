@@ -50,7 +50,12 @@ func CodeOf(err error) int {
 func Respond(c *gin.Context, err error, fallback string) {
 	var ae *AppError
 	if errors.As(err, &ae) {
-		response.Result(ae.Code, map[string]interface{}{}, ae.Msg, c)
+		// AppError 被外层 %w 包裹时（如「第 3 条样本调用失败: %w」）取码但保留完整链文案，外层上下文不丢
+		msg := ae.Msg
+		if err != error(ae) {
+			msg = err.Error()
+		}
+		response.Result(ae.Code, map[string]interface{}{}, msg, c)
 		return
 	}
 	response.FailWithMessage(fallback, c)

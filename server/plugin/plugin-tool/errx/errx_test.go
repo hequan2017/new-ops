@@ -3,6 +3,7 @@ package errx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,6 +63,8 @@ func TestRespond(t *testing.T) {
 	}{
 		{"AppError 带分段码", New(2903, "互认校验失败"), "默认失败", 2903, "互认校验失败"},
 		{"普通错误退化通用码", errors.New("boom"), "默认失败", 7, "默认失败"},
+		{"被外层 %w 包裹的 AppError 取码且保留完整链文案",
+			fmt.Errorf("第 3 条样本调用失败: %w", New(2231, "模型调用失败")), "默认失败", 2231, "第 3 条样本调用失败: 模型调用失败"},
 	}
 	for i, tc := range cases {
 		w := httptest.NewRecorder()
