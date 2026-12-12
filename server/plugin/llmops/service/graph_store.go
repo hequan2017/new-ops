@@ -3,13 +3,12 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -40,85 +39,97 @@ type GraphEdgeRef struct {
 // SaveGraphNode 新建/更新节点（库内同名去重）
 func (s *LlmopsServiceStruct) SaveGraphNode(n *model.LlmopsGraphNode) error {
 	if n == nil || strings.TrimSpace(n.Name) == "" {
-		return fmt.Errorf("[%d]节点名不能为空", ErrCodeGpNodeMiss)
+		return codeErr(ErrCodeGpNodeMiss, "节点名不能为空")
 	}
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, n.KbId).Error; err != nil {
-		return fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), n.KbId)
+	if err != nil {
+		return codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	if kb.Type != "graph" {
-		return fmt.Errorf("[%d]仅 graph 类型知识库支持图谱节点（当前 %s）", ErrCodeGpKbTypeBad, kb.Type)
+		return codeErrf(ErrCodeGpKbTypeBad, "仅 graph 类型知识库支持图谱节点（当前 %s）", kb.Type)
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsGraphNode{}).Where("kb_id = ? AND name = ?", n.KbId, n.Name)
-	if n.ID > 0 {
-		q = q.Where("id <> ?", n.ID)
+	count, err := s.repo.CountGraphNodeByName(s.dbh(), n.KbId, n.Name, n.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "查询图谱节点重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return fmt.Errorf("[%d]库内节点名已存在", ErrCodeGpNodeDup)
+		return codeErr(ErrCodeGpNodeDup, "库内节点名已存在")
 	}
 	if n.ID > 0 {
-		return global.GVA_DB.Model(n).Updates(map[string]any{"name": n.Name, "type": n.Type, "props": n.Props}).Error
+		if err := s.repo.UpdateGraphNodeColumns(s.dbh(), n, map[string]any{"name": n.Name, "type": n.Type, "props": n.Props}); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "更新图谱节点失败", err)
+		}
+		return nil
 	}
-	return global.GVA_DB.Create(n).Error
+	return s.repo.CreateGraphNode(s.dbh(), n)
 }
 
 // GetGraphNodes 库内节点列表
 func (s *LlmopsServiceStruct) GetGraphNodes(kbId uint) ([]model.LlmopsGraphNode, error) {
-	var list []model.LlmopsGraphNode
-	err := global.GVA_DB.Where("kb_id = ?", kbId).Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.GraphNodesByKb(s.dbh(), kbId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询图谱节点失败", err)
+	}
+	return list, nil
 }
 
 // DeleteGraphNode 删除节点（级联删关联边）
 func (s *LlmopsServiceStruct) DeleteGraphNode(id uint) error {
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var n model.LlmopsGraphNode
-		if err := tx.First(&n, id).Error; err != nil {
-			return fmt.Errorf("[%d]节点不存在", ErrCodeGpNodeMiss)
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		n, err := s.repo.FindGraphNodeByID(tx, id)
+		if err != nil {
+			return codeErr(ErrCodeGpNodeMiss, "节点不存在")
 		}
-		if err := tx.Where("from_node_id = ? OR to_node_id = ?", id, id).Delete(&model.LlmopsGraphEdge{}).Error; err != nil {
-			return err
+		if err := s.repo.DeleteGraphEdgesByNode(tx, id); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "删除图谱关联边失败", err)
 		}
-		return tx.Delete(&n).Error
+		if err := s.repo.DeleteGraphNode(tx, n); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "删除图谱节点失败", err)
+		}
+		return nil
 	})
 }
 
 // SaveGraphEdge 新建边（起终点须存在且同库）
 func (s *LlmopsServiceStruct) SaveGraphEdge(e *model.LlmopsGraphEdge) error {
 	if e == nil || strings.TrimSpace(e.Relation) == "" || e.FromNodeId == 0 || e.ToNodeId == 0 {
-		return fmt.Errorf("[%d]关系名与起终点必填", ErrCodeGpEdgeMiss)
+		return codeErr(ErrCodeGpEdgeMiss, "关系名与起终点必填")
 	}
-	var from, to model.LlmopsGraphNode
-	if err := global.GVA_DB.First(&from, e.FromNodeId).Error; err != nil {
-		return fmt.Errorf("[%d]起点节点不存在", ErrCodeGpNodeMiss)
+	from, err := s.repo.FindGraphNodeByID(s.dbh(), e.FromNodeId)
+	if err != nil {
+		return codeErr(ErrCodeGpNodeMiss, "起点节点不存在")
 	}
-	if err := global.GVA_DB.First(&to, e.ToNodeId).Error; err != nil {
-		return fmt.Errorf("[%d]终点节点不存在", ErrCodeGpNodeMiss)
+	to, err := s.repo.FindGraphNodeByID(s.dbh(), e.ToNodeId)
+	if err != nil {
+		return codeErr(ErrCodeGpNodeMiss, "终点节点不存在")
 	}
 	if from.KbId != to.KbId {
-		return fmt.Errorf("[%d]起终点须同库", ErrCodeGpEdgeMiss)
+		return codeErr(ErrCodeGpEdgeMiss, "起终点须同库")
 	}
 	e.KbId = from.KbId
-	return global.GVA_DB.Create(e).Error
+	if err := s.repo.CreateGraphEdge(s.dbh(), e); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "创建图谱边失败", err)
+	}
+	return nil
 }
 
 // GetGraphEdges 库内边列表
 func (s *LlmopsServiceStruct) GetGraphEdges(kbId uint) ([]model.LlmopsGraphEdge, error) {
-	var list []model.LlmopsGraphEdge
-	err := global.GVA_DB.Where("kb_id = ?", kbId).Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.GraphEdgesByKb(s.dbh(), kbId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询图谱边失败", err)
+	}
+	return list, nil
 }
 
 // DeleteGraphEdge 删除边
 func (s *LlmopsServiceStruct) DeleteGraphEdge(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsGraphEdge{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteGraphEdgeByID(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除图谱边失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]边不存在", ErrCodeGpEdgeMiss)
+	if rows == 0 {
+		return codeErr(ErrCodeGpEdgeMiss, "边不存在")
 	}
 	return nil
 }
@@ -164,20 +175,19 @@ func BfsPaths(adj map[uint][]GraphEdgeRef, start uint, maxHops int) [][]PathStep
 
 // GraphMultiHopQuery 多跳推理：起点出发枚举路径（relation 可选过滤）
 func (s *LlmopsServiceStruct) GraphMultiHopQuery(kbId, startNodeId uint, maxHops int, relation string) ([][]PathStep, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), kbId)
+	if err != nil {
+		return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	if kb.Type != "graph" {
-		return nil, fmt.Errorf("[%d]仅 graph 类型知识库支持多跳推理（当前 %s）", ErrCodeGpKbTypeBad, kb.Type)
+		return nil, codeErrf(ErrCodeGpKbTypeBad, "仅 graph 类型知识库支持多跳推理（当前 %s）", kb.Type)
 	}
-	var start model.LlmopsGraphNode
-	if err := global.GVA_DB.Where("id = ? AND kb_id = ?", startNodeId, kbId).First(&start).Error; err != nil {
-		return nil, fmt.Errorf("[%d]起点节点不存在", ErrCodeGpNodeMiss)
+	if _, err := s.repo.FindGraphNodeInKb(s.dbh(), kbId, startNodeId); err != nil {
+		return nil, codeErr(ErrCodeGpNodeMiss, "起点节点不存在")
 	}
-	var edges []model.LlmopsGraphEdge
-	if err := global.GVA_DB.Where("kb_id = ?", kbId).Find(&edges).Error; err != nil {
-		return nil, err
+	edges, err := s.repo.GraphEdgesByKb(s.dbh(), kbId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询图谱边失败", err)
 	}
 	adj := make(map[uint][]GraphEdgeRef, len(edges))
 	for _, e := range edges {
@@ -187,10 +197,9 @@ func (s *LlmopsServiceStruct) GraphMultiHopQuery(kbId, startNodeId uint, maxHops
 		adj[e.FromNodeId] = append(adj[e.FromNodeId], GraphEdgeRef{To: e.ToNodeId, Relation: e.Relation})
 	}
 	paths := BfsPaths(adj, startNodeId, maxHops)
-	// 回填节点名
+	// 回填节点名（附随装饰读：名称装载失败仅留空，不阻断路径返回）
 	names := map[uint]string{}
-	var nodes []model.LlmopsGraphNode
-	if err := global.GVA_DB.Where("kb_id = ?", kbId).Find(&nodes).Error; err == nil {
+	if nodes, err := s.repo.GraphNodesByKb(s.dbh(), kbId); err == nil {
 		for _, n := range nodes {
 			names[n.ID] = n.Name
 		}

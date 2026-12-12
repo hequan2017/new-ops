@@ -10,8 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hequan2017/new-ops/server/global"
-	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -94,25 +93,24 @@ func formatGraphPath(path []PathStep) string {
 
 // SearchGraphRoute 图谱路召回：起点名模糊定位(≤3) → 1 跳路径文本化
 func (s *LlmopsServiceStruct) SearchGraphRoute(kbId uint, query string) ([]RetrievalHit, error) {
-	var nodes []model.LlmopsGraphNode
-	if err := global.GVA_DB.Where("kb_id = ? AND name LIKE ?", kbId, "%"+EscapeLike(query)+"%").
-		Limit(rrfMaxPathSample).Find(&nodes).Error; err != nil {
-		return nil, err
+	nodes, err := s.repo.GraphNodesByNameLike(s.dbh(), kbId, "%"+EscapeLike(query)+"%", rrfMaxPathSample)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询图谱节点失败", err)
 	}
 	if len(nodes) == 0 {
 		return nil, nil
 	}
-	var edges []model.LlmopsGraphEdge
-	if err := global.GVA_DB.Where("kb_id = ?", kbId).Find(&edges).Error; err != nil {
-		return nil, err
+	edges, err := s.repo.GraphEdgesByKb(s.dbh(), kbId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询图谱边失败", err)
 	}
 	adj := make(map[uint][]GraphEdgeRef, len(edges))
 	for _, e := range edges {
 		adj[e.FromNodeId] = append(adj[e.FromNodeId], GraphEdgeRef{To: e.ToNodeId, Relation: e.Relation})
 	}
+	// 回填节点名（附随装饰读：名称装载失败仅留空，不阻断召回）
 	names := map[uint]string{}
-	var all []model.LlmopsGraphNode
-	if err := global.GVA_DB.Where("kb_id = ?", kbId).Find(&all).Error; err == nil {
+	if all, err := s.repo.GraphNodesByKb(s.dbh(), kbId); err == nil {
 		for _, n := range all {
 			names[n.ID] = n.Name
 		}
@@ -158,7 +156,7 @@ func (s *LlmopsServiceStruct) HybridSearch(kbId uint, query string, topK int, ro
 	}
 	for _, r := range routes {
 		if !ValidRoute(r) {
-			return nil, nil, fmt.Errorf("[%d]不支持的召回路由: %s", ErrCodeRouteBad, r)
+			return nil, nil, codeErrf(ErrCodeRouteBad, "不支持的召回路由: %s", r)
 		}
 	}
 	var mu sync.Mutex

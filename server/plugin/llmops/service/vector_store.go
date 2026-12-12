@@ -15,6 +15,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -109,29 +110,29 @@ func (s *LlmopsServiceStruct) embedTexts(kb *model.LlmopsKnowledge, texts []stri
 
 // IndexDocToVector 文档索引：切块→向量化→分块落库→回填 chunkCount
 func (s *LlmopsServiceStruct) IndexDocToVector(kbId, docId uint) (*IndexResult, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), kbId)
+	if err != nil {
+		return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	if kb.Type != "vector" {
-		return nil, fmt.Errorf("[%d]仅 vector 类型知识库支持向量索引（当前 %s）", ErrCodeVecTypeBad, kb.Type)
+		return nil, codeErrf(ErrCodeVecTypeBad, "仅 vector 类型知识库支持向量索引（当前 %s）", kb.Type)
 	}
-	var doc model.LlmopsKnowledgeDoc
-	if err := global.GVA_DB.First(&doc, docId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]文档不存在", ErrCodeKbDocMiss)
+	doc, err := s.repo.FindKnowledgeDocByID(s.dbh(), docId)
+	if err != nil {
+		return nil, codeErr(ErrCodeKbDocMiss, "文档不存在")
 	}
 	if doc.KbId != kbId {
-		return nil, fmt.Errorf("[%d]文档不属于该知识库", ErrCodeKbDocMiss)
+		return nil, codeErr(ErrCodeKbDocMiss, "文档不属于该知识库")
 	}
 	chunks := ChunkText(doc.Content, ChunkOptions{})
 	if len(chunks) == 0 {
-		return nil, fmt.Errorf("[%d]文档无可切块内容", ErrCodeVecNoChunks)
+		return nil, codeErr(ErrCodeVecNoChunks, "文档无可切块内容")
 	}
 	texts := make([]string, len(chunks))
 	for i, c := range chunks {
 		texts[i] = c.Text
 	}
-	vecs, source, err := s.embedTexts(&kb, texts)
+	vecs, source, err := s.embedTexts(kb, texts)
 	if err != nil {
 		return nil, err
 	}
@@ -144,15 +145,17 @@ func (s *LlmopsServiceStruct) IndexDocToVector(kbId, docId uint) (*IndexResult, 
 			Dim: len(vecs[i]), Source: source,
 		}
 	}
-	err = global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("doc_id = ?", docId).Delete(&model.LlmopsVectorChunk{}).Error; err != nil {
-			return err
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteVectorChunksByDocId(tx, docId); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "清空旧向量分块失败", err)
 		}
-		if err := tx.CreateInBatches(rows, 200).Error; err != nil {
-			return err
+		if err := s.repo.CreateVectorChunks(tx, rows); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "写入向量分块失败", err)
 		}
-		return tx.Model(&model.LlmopsKnowledgeDoc{}).Where("id = ?", docId).
-			Updates(map[string]any{"chunk_count": len(rows), "status": "indexed"}).Error
+		if err := s.repo.UpdateKnowledgeDocColumns(tx, docId, map[string]any{"chunk_count": len(rows), "status": "indexed"}); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "回填文档索引状态失败", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -170,23 +173,23 @@ type IndexResult struct {
 
 // SearchVector 向量检索：query 向量化 → 同 Source 分块内存余弦 → top-k
 func (s *LlmopsServiceStruct) SearchVector(kbId uint, query string, topK int) ([]VectorHit, string, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, "", fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), kbId)
+	if err != nil {
+		return nil, "", codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	if kb.Type != "vector" {
-		return nil, "", fmt.Errorf("[%d]仅 vector 类型知识库支持向量检索（当前 %s）", ErrCodeVecTypeBad, kb.Type)
+		return nil, "", codeErrf(ErrCodeVecTypeBad, "仅 vector 类型知识库支持向量检索（当前 %s）", kb.Type)
 	}
 	if topK <= 0 || topK > 50 {
 		topK = 5
 	}
-	qVec, source, err := s.embedTexts(&kb, []string{query})
+	qVec, source, err := s.embedTexts(kb, []string{query})
 	if err != nil {
 		return nil, "", err
 	}
-	var chunks []model.LlmopsVectorChunk
-	if err := global.GVA_DB.Where("kb_id = ? AND source = ?", kbId, source).Find(&chunks).Error; err != nil {
-		return nil, "", err
+	chunks, err := s.repo.VectorChunksByKbAndSource(s.dbh(), kbId, source)
+	if err != nil {
+		return nil, "", errx.Wrap(ErrCodeLlmopsStore, "查询向量分块失败", err)
 	}
 	hits := make([]VectorHit, 0, topK)
 	for i := range chunks {

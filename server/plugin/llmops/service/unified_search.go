@@ -11,6 +11,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // UnifiedSearchIn 统一检索请求
@@ -76,7 +77,7 @@ func (s *LlmopsServiceStruct) UnifiedSearch(in *UnifiedSearchIn) ([]RetrievalHit
 		in.Mode = "hybrid"
 	}
 	if !ValidSearchMode(in.Mode) {
-		return nil, nil, fmt.Errorf("[%d]不支持的检索模式: %s", ErrCodeRouteBad, in.Mode)
+		return nil, nil, codeErrf(ErrCodeRouteBad, "不支持的检索模式: %s", in.Mode)
 	}
 	if in.TopK <= 0 || in.TopK > 50 {
 		in.TopK = 5
@@ -154,7 +155,8 @@ func (s *LlmopsServiceStruct) recordSearchLog(in *UnifiedSearchIn, hitCount int,
 		}
 		log.ErrMsg = e
 	}
-	if err := global.GVA_DB.Create(&log).Error; err != nil {
+	// 旁路留痕：检索日志写失败仅记日志，不阻断检索主流程（成败均留痕的尽力而为写）
+	if err := s.repo.CreateSearchLog(s.dbh(), &log); err != nil {
 		global.GVA_LOG.Error(fmt.Sprintf("llmops 检索日志写入失败: %v", err))
 	}
 }
@@ -167,12 +169,9 @@ func (s *LlmopsServiceStruct) GetSearchLogs(page, pageSize int) ([]model.LlmopsS
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.LlmopsSearchLog{})
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.SearchLogPage(s.dbh(), (page-1)*pageSize, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询检索日志失败", err)
 	}
-	var list []model.LlmopsSearchLog
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }

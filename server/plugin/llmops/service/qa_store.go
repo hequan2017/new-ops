@@ -4,10 +4,8 @@
 package service
 
 import (
-	"fmt"
-
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -118,12 +116,12 @@ func rankQaPairs(query string, pairs []model.LlmopsQaPair, minScore float64) []Q
 
 // SearchQa 问答检索：库内文档关联问答对 → rank → topK
 func (s *LlmopsServiceStruct) SearchQa(kbId uint, query string, topK int, minScore float64) ([]QaHit, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), kbId)
+	if err != nil {
+		return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	if kb.Type != "qa" {
-		return nil, fmt.Errorf("[%d]仅 qa 类型知识库支持问答检索（当前 %s）", ErrCodeQaKbTypeBad, kb.Type)
+		return nil, codeErrf(ErrCodeQaKbTypeBad, "仅 qa 类型知识库支持问答检索（当前 %s）", kb.Type)
 	}
 	if topK <= 0 || topK > 50 {
 		topK = 5
@@ -131,12 +129,9 @@ func (s *LlmopsServiceStruct) SearchQa(kbId uint, query string, topK int, minSco
 	if minScore <= 0 || minScore > 1 {
 		minScore = qaDefaultMinScore
 	}
-	var pairs []model.LlmopsQaPair
-	err := global.GVA_DB.Where("asset_id IN (?)",
-		global.GVA_DB.Model(&model.LlmopsKnowledgeDoc{}).Select("asset_id").Where("kb_id = ? AND asset_id > 0", kbId),
-	).Order("id").Find(&pairs).Error
+	pairs, err := s.repo.QaPairsForKbDocs(s.dbh(), kbId)
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询问答对失败", err)
 	}
 	hits := rankQaPairs(query, pairs, minScore)
 	if len(hits) > topK {

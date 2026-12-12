@@ -2,13 +2,12 @@
 package service
 
 import (
-	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（llmops 段续用）
@@ -204,71 +203,72 @@ type OptimizeIn struct {
 
 // GetKnowledges 知识库列表
 func (s *LlmopsServiceStruct) GetKnowledges() ([]model.LlmopsKnowledge, error) {
-	var list []model.LlmopsKnowledge
-	err := global.GVA_DB.Order("id").Find(&list).Error
-	return list, err
+	list, err := s.repo.KnowledgeList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询知识库列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveKnowledge 新建/更新知识库（类型白名单；vector 库可绑默认嵌入模型）
 func (s *LlmopsServiceStruct) SaveKnowledge(in *KnowledgeIn) (*model.LlmopsKnowledge, error) {
 	if in == nil || strings.TrimSpace(in.Name) == "" || !ValidKnowledgeType(in.Type) {
-		return nil, fmt.Errorf("[%d]名称必填且类型须为 vector/fulltext/graph/qa", ErrCodeKbTypeBad)
+		return nil, codeErr(ErrCodeKbTypeBad, "名称必填且类型须为 vector/fulltext/graph/qa")
 	}
 	if in.Status == "" {
 		in.Status = "active"
 	}
-	var count int64
-	q := global.GVA_DB.Model(&model.LlmopsKnowledge{}).Where("name = ?", in.Name)
-	if in.ID > 0 {
-		q = q.Where("id <> ?", in.ID)
+	count, err := s.repo.CountKnowledgeByName(s.dbh(), in.Name, in.ID)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询知识库重名失败", err)
 	}
-	q.Count(&count)
 	if count > 0 {
-		return nil, fmt.Errorf("[%d]知识库名已存在", ErrCodeKbTypeBad)
+		return nil, codeErr(ErrCodeKbTypeBad, "知识库名已存在")
 	}
 	if in.ID > 0 {
-		var kb model.LlmopsKnowledge
-		if err := global.GVA_DB.First(&kb, in.ID).Error; err != nil {
-			return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+		kb, err := s.repo.FindKnowledgeByID(s.dbh(), in.ID)
+		if err != nil {
+			return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 		}
-		err := global.GVA_DB.Model(&kb).Updates(map[string]any{
+		if err := s.repo.UpdateKnowledgeColumns(s.dbh(), kb, map[string]any{
 			"name": in.Name, "type": in.Type, "desc": in.Desc,
 			"status": in.Status, "embed_model_id": in.EmbedModelId,
-		}).Error
-		if err != nil {
-			return nil, err
+		}); err != nil {
+			return nil, errx.Wrap(ErrCodeLlmopsStore, "更新知识库失败", err)
 		}
-		return &kb, nil
+		return kb, nil
 	}
 	kb := &model.LlmopsKnowledge{
 		Name: in.Name, Type: in.Type, Desc: in.Desc,
 		Status: in.Status, EmbedModelId: in.EmbedModelId,
 	}
-	if err := global.GVA_DB.Create(kb).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateKnowledge(s.dbh(), kb); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建知识库失败", err)
 	}
 	return kb, nil
 }
 
 // DeleteKnowledge 删除知识库（软删除；文档级联软删）
 func (s *LlmopsServiceStruct) DeleteKnowledge(id uint) error {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, id).Error; err != nil {
-		return fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	kb, err := s.repo.FindKnowledgeByID(s.dbh(), id)
+	if err != nil {
+		return codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
-	return global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Delete(&kb).Error; err != nil {
-			return err
+	return s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteKnowledge(tx, kb); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "删除知识库失败", err)
 		}
-		return tx.Where("kb_id = ?", id).Delete(&model.LlmopsKnowledgeDoc{}).Error
+		if err := s.repo.DeleteKnowledgeDocsByKbId(tx, id); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "删除知识库文档失败", err)
+		}
+		return nil
 	})
 }
 
 // IngestDocument 文档入库：来源资产(rawText)或内联文本，原文留档为 doc 行
 func (s *LlmopsServiceStruct) IngestDocument(kbId uint, assetId uint, title, text string) (*model.LlmopsKnowledgeDoc, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	if _, err := s.repo.FindKnowledgeByID(s.dbh(), kbId); err != nil {
+		return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
 	content := strings.TrimSpace(text)
 	if assetId > 0 {
@@ -278,14 +278,14 @@ func (s *LlmopsServiceStruct) IngestDocument(kbId uint, assetId uint, title, tex
 		}
 		content = raw
 		if title == "" {
-			var asset model.LlmopsDataAsset
-			if err := global.GVA_DB.First(&asset, assetId).Error; err == nil {
+			// 附随装饰读：取资产名补默认标题，失败不阻断入库
+			if asset, err := s.repo.FindDataAssetByID(s.dbh(), assetId); err == nil {
 				title = asset.Name
 			}
 		}
 	}
 	if content == "" {
-		return nil, fmt.Errorf("[%d]入库内容为空（资产无正文或未提供文本）", ErrCodeKbEmpty)
+		return nil, codeErr(ErrCodeKbEmpty, "入库内容为空（资产无正文或未提供文本）")
 	}
 	if strings.TrimSpace(title) == "" {
 		title = "未命名文档"
@@ -294,8 +294,8 @@ func (s *LlmopsServiceStruct) IngestDocument(kbId uint, assetId uint, title, tex
 		KbId: kbId, AssetId: assetId, Title: strings.TrimSpace(title),
 		Content: content, Status: "ready",
 	}
-	if err := global.GVA_DB.Create(doc).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateKnowledgeDoc(s.dbh(), doc); err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "创建知识库文档失败", err)
 	}
 	return doc, nil
 }
@@ -308,25 +308,21 @@ func (s *LlmopsServiceStruct) GetKnowledgeDocs(kbId uint, page, pageSize int) ([
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.LlmopsKnowledgeDoc{}).Select("id, created_at, updated_at, deleted_at, kb_id, asset_id, title, status, chunk_count").
-		Where("kb_id = ?", kbId)
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	list, total, err := s.repo.KnowledgeDocPage(s.dbh(), kbId, (page-1)*pageSize, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeLlmopsStore, "查询知识库文档失败", err)
 	}
-	var list []model.LlmopsKnowledgeDoc
-	err := db.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // DeleteKnowledgeDoc 删除库内文档（软删除）
 func (s *LlmopsServiceStruct) DeleteKnowledgeDoc(id uint) error {
-	res := global.GVA_DB.Delete(&model.LlmopsKnowledgeDoc{}, id)
-	if res.Error != nil {
-		return res.Error
+	rows, err := s.repo.DeleteKnowledgeDocByID(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "删除知识库文档失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]文档不存在", ErrCodeKbDocMiss)
+	if rows == 0 {
+		return codeErr(ErrCodeKbDocMiss, "文档不存在")
 	}
 	return nil
 }

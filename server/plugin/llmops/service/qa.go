@@ -11,7 +11,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 )
 
@@ -51,7 +50,7 @@ func DetectQAFormat(content []byte) string {
 func ParseQaJSON(content []byte) ([]QaItem, error) {
 	var raw []map[string]any
 	if err := json.Unmarshal(content, &raw); err != nil {
-		return nil, fmt.Errorf("[%d]JSON 解析失败: %w", ErrCodeQaParse, err)
+		return nil, codeWrapf(ErrCodeQaParse, "JSON 解析失败", err)
 	}
 	items := make([]QaItem, 0, len(raw))
 	for i, m := range raw {
@@ -80,10 +79,10 @@ func ParseQaCSV(content []byte) ([]QaItem, int, error) {
 	reader.FieldsPerRecord = -1 // 允许行内列数不齐，逐行校验
 	rows, err := reader.ReadAll()
 	if err != nil {
-		return nil, 0, fmt.Errorf("[%d]CSV 解析失败: %w", ErrCodeQaParse, err)
+		return nil, 0, codeWrapf(ErrCodeQaParse, "CSV 解析失败", err)
 	}
 	if len(rows) == 0 {
-		return nil, 0, fmt.Errorf("[%d]CSV 内容为空", ErrCodeQaParse)
+		return nil, 0, codeErr(ErrCodeQaParse, "CSV 内容为空")
 	}
 	qIdx, aIdx := -1, -1
 	for i, h := range rows[0] {
@@ -95,7 +94,7 @@ func ParseQaCSV(content []byte) ([]QaItem, int, error) {
 		}
 	}
 	if qIdx < 0 || aIdx < 0 {
-		return nil, 0, fmt.Errorf("[%d]CSV 表头须含 question(或 q) 与 answer(或 a) 列", ErrCodeQaParse)
+		return nil, 0, codeErr(ErrCodeQaParse, "CSV 表头须含 question(或 q) 与 answer(或 a) 列")
 	}
 	items := make([]QaItem, 0, len(rows)-1)
 	skipped := 0
@@ -127,7 +126,7 @@ func ValidateDedupeQa(items []QaItem) (kept []QaItem, skipped, dup int, err erro
 			continue
 		}
 		if len([]rune(q)) > qaMaxQuestionLen || len([]rune(a)) > qaMaxAnswerRune {
-			return nil, 0, 0, fmt.Errorf("[%d]第 %d 行问题超 %d 字或答案超 %d 字", ErrCodeQaParse, it.Line, qaMaxQuestionLen, qaMaxAnswerRune)
+			return nil, 0, 0, codeErrf(ErrCodeQaParse, "第 %d 行问题超 %d 字或答案超 %d 字", it.Line, qaMaxQuestionLen, qaMaxAnswerRune)
 		}
 		key := NormalizeQaKey(q)
 		if seen[key] {
@@ -138,10 +137,10 @@ func ValidateDedupeQa(items []QaItem) (kept []QaItem, skipped, dup int, err erro
 		kept = append(kept, QaItem{Question: q, Answer: a, Line: it.Line})
 	}
 	if len(kept) == 0 {
-		return nil, skipped, dup, fmt.Errorf("[%d]无有效问答对（共 %d 条）", ErrCodeQaEmpty, len(items))
+		return nil, skipped, dup, codeErrf(ErrCodeQaEmpty, "无有效问答对（共 %d 条）", len(items))
 	}
 	if len(kept) > qaMaxPairs {
-		return nil, 0, 0, fmt.Errorf("[%d]有效问答对 %d 超上限 %d", ErrCodeQaTooMany, len(kept), qaMaxPairs)
+		return nil, 0, 0, codeErrf(ErrCodeQaTooMany, "有效问答对 %d 超上限 %d", len(kept), qaMaxPairs)
 	}
 	return kept, skipped, dup, nil
 }
@@ -184,14 +183,14 @@ func (s *LlmopsServiceStruct) ImportQaPairs(providedName string, content []byte,
 	for i, it := range kept {
 		pairs[i] = model.LlmopsQaPair{Question: it.Question, Answer: it.Answer}
 	}
-	txErr := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(asset).Error; err != nil {
+	txErr := s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.CreateDataAsset(tx, asset); err != nil {
 			return err
 		}
 		for i := range pairs {
 			pairs[i].AssetId = asset.ID
 		}
-		if err := tx.CreateInBatches(pairs, 500).Error; err != nil {
+		if err := s.repo.CreateQaPairs(tx, pairs); err != nil {
 			return err
 		}
 		recordAssetEvent(tx, asset.ID, "collect", "qa 批量导入")
@@ -199,7 +198,7 @@ func (s *LlmopsServiceStruct) ImportQaPairs(providedName string, content []byte,
 		return nil
 	})
 	if txErr != nil {
-		return nil, 0, 0, 0, fmt.Errorf("[%d]问答对入库失败: %w", ErrCodeImportFailed, txErr)
+		return nil, 0, 0, 0, codeWrapf(ErrCodeImportFailed, "问答对入库失败", txErr)
 	}
 	return asset, len(kept), skipped, dup, nil
 }

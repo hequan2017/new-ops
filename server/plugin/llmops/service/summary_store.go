@@ -12,6 +12,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码与口径常量
@@ -39,20 +40,21 @@ func buildSummaryPrompt(content string) []ChatMessage {
 
 // CreateSummaryTask 创建摘要生成任务（异步 goroutine 执行；同文档覆盖旧任务）
 func (s *LlmopsServiceStruct) CreateSummaryTask(kbId, docId, modelId uint) (*model.LlmopsDocSummary, error) {
-	var kb model.LlmopsKnowledge
-	if err := global.GVA_DB.First(&kb, kbId).Error; err != nil {
-		return nil, fmt.Errorf("[%d]知识库不存在", ErrCodeKbNotFound)
+	if _, err := s.repo.FindKnowledgeByID(s.dbh(), kbId); err != nil {
+		return nil, codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
-	var doc model.LlmopsKnowledgeDoc
-	if err := global.GVA_DB.Where("id = ? AND kb_id = ?", docId, kbId).First(&doc).Error; err != nil {
-		return nil, fmt.Errorf("[%d]文档不存在或不属于该库", ErrCodeKbDocMiss)
+	if _, err := s.repo.FindKnowledgeDocInKb(s.dbh(), kbId, docId); err != nil {
+		return nil, codeErr(ErrCodeKbDocMiss, "文档不存在或不属于该库")
 	}
 	task := &model.LlmopsDocSummary{KbId: kbId, DocId: docId, Status: "pending", ModelId: modelId}
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("doc_id = ?", docId).Delete(&model.LlmopsDocSummary{}).Error; err != nil {
-			return err
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
+		if err := s.repo.DeleteDocSummariesByDocId(tx, docId); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "清理旧摘要任务失败", err)
 		}
-		return tx.Create(task).Error
+		if err := s.repo.CreateDocSummary(tx, task); err != nil {
+			return errx.Wrap(ErrCodeLlmopsStore, "创建摘要任务失败", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -66,40 +68,40 @@ func (s *LlmopsServiceStruct) runSummaryTask(taskId uint) {
 	defer func() {
 		if r := recover(); r != nil {
 			global.GVA_LOG.Error(fmt.Sprintf("llmops 摘要任务 panic task=%d: %v", taskId, r))
-			global.GVA_DB.Model(&model.LlmopsDocSummary{}).Where("id = ?", taskId).
-				Updates(map[string]any{"status": "failed", "err_msg": "internal panic"})
+			// 旁路状态写：异步任务失败落库，尽力而为，失败不再中断（已在 panic 兜底路径）
+			_ = s.repo.UpdateDocSummaryByID(s.dbh(), taskId, map[string]any{"status": "failed", "err_msg": "internal panic"})
 		}
 	}()
-	var task model.LlmopsDocSummary
-	if err := global.GVA_DB.First(&task, taskId).Error; err != nil {
-		return
+	task, err := s.repo.FindDocSummaryByID(s.dbh(), taskId)
+	if err != nil {
+		return // 异步任务行已不可达（被覆盖/删除），静默退出不阻断任何主流程
 	}
-	global.GVA_DB.Model(&task).Update("status", "running")
+	// 旁路状态写：异步推进 pending→running，尽力而为，失败不打断生成流程
+	_ = s.repo.UpdateDocSummaryStatus(s.dbh(), task, "running")
 
-	var doc model.LlmopsKnowledgeDoc
-	if err := global.GVA_DB.First(&doc, task.DocId).Error; err != nil {
-		global.GVA_DB.Model(&task).Updates(map[string]any{"status": "failed", "err_msg": "文档不存在"})
+	doc, err := s.repo.FindKnowledgeDocByID(s.dbh(), task.DocId)
+	if err != nil {
+		_ = s.repo.UpdateDocSummaryRow(s.dbh(), task, map[string]any{"status": "failed", "err_msg": "文档不存在"})
 		return
 	}
 	content, _, err := s.ChatCompletion(context.Background(), task.ModelId, buildSummaryPrompt(truncateForSummary(doc.Content, summaryInputMaxRune)), nil)
 	if err != nil {
-		global.GVA_DB.Model(&task).Updates(map[string]any{"status": "failed", "err_msg": truncateSample(err.Error())})
+		_ = s.repo.UpdateDocSummaryRow(s.dbh(), task, map[string]any{"status": "failed", "err_msg": truncateSample(err.Error())})
 		return
 	}
-	global.GVA_DB.Model(&task).Updates(map[string]any{"status": "done", "summary": content, "err_msg": ""})
+	_ = s.repo.UpdateDocSummaryRow(s.dbh(), task, map[string]any{"status": "done", "summary": content, "err_msg": ""})
 }
 
 // GetDocSummary 查询文档摘要任务状态/结果
 func (s *LlmopsServiceStruct) GetDocSummary(kbId, docId uint) (*model.LlmopsDocSummary, error) {
-	var task model.LlmopsDocSummary
-	err := global.GVA_DB.Where("kb_id = ? AND doc_id = ?", kbId, docId).First(&task).Error
+	task, err := s.repo.FindDocSummaryInKb(s.dbh(), kbId, docId)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return nil, fmt.Errorf("[%d]该文档尚无摘要任务", ErrCodeSummaryNotReady)
+			return nil, codeErr(ErrCodeSummaryNotReady, "该文档尚无摘要任务")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询摘要任务失败", err)
 	}
-	return &task, nil
+	return task, nil
 }
 
 // SearchSummaries 摘要检索（复用 bigram+BM25 打分，仅返回 done 摘要）
@@ -107,9 +109,9 @@ func (s *LlmopsServiceStruct) SearchSummaries(kbId uint, query string, topK int)
 	if topK <= 0 || topK > 50 {
 		topK = 5
 	}
-	var tasks []model.LlmopsDocSummary
-	if err := global.GVA_DB.Where("kb_id = ? AND status = 'done'", kbId).Find(&tasks).Error; err != nil {
-		return nil, err
+	tasks, err := s.repo.DoneDocSummariesByKb(s.dbh(), kbId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeLlmopsStore, "查询文档摘要失败", err)
 	}
 	if len(tasks) == 0 {
 		return []FtHit{}, nil
