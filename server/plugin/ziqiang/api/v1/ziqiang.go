@@ -12,6 +12,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/plugin/ziqiang/model"
 	"github.com/hequan2017/new-ops/server/plugin/ziqiang/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var Api = new(ZiqiangApi)
@@ -56,7 +57,7 @@ func (a *ZiqiangApi) SaveTextCorpus(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveTextCorpus(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -77,7 +78,7 @@ func (a *ZiqiangApi) DeleteTextCorpus(c *gin.Context) {
 		return
 	}
 	if err := service.ZiqiangApp.DeleteTextCorpus(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -100,7 +101,7 @@ func (a *ZiqiangApi) GetTextCorpora(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetTextCorpora(c.Query("type"), c.Query("aigc"), c.Query("keyword"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -123,7 +124,7 @@ func (a *ZiqiangApi) ImportTextCorpora(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.ImportTextCorpora(in.Format, in.Content)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "导入失败")
 		return
 	}
 	response.OkWithDetailed(out, "导入完成", c)
@@ -146,7 +147,7 @@ func (a *ZiqiangApi) SaveComparePair(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveComparePair(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -166,7 +167,7 @@ func (a *ZiqiangApi) GetComparePairs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetComparePairs(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -195,7 +196,7 @@ func (a *ZiqiangApi) SaveImageCorpus(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveImageCorpus(&in.Asset, in.ImageData)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "登记成功", c)
@@ -217,7 +218,7 @@ func (a *ZiqiangApi) GetImageCorpora(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetImageCorpora(c.Query("gallery"), c.Query("keyword"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -250,7 +251,7 @@ func (a *ZiqiangApi) CompareImageHash(c *gin.Context) {
 		out, err = service.ZiqiangApp.CompareHashes(hashA, c.Query("hashB"))
 	}
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "比对失败")
 		return
 	}
 	response.OkWithDetailed(out, "比对成功", c)
@@ -309,7 +310,7 @@ func (a *ZiqiangApi) DpMaskNumbers(c *gin.Context) {
 	}
 	masked, err := service.DpMaskNumbers(in.Text, in.Sensitivity, in.Epsilon, rand.New(rand.NewSource(time.Now().UnixNano())))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "脱敏失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"masked": masked}, "脱敏完成", c)
@@ -369,7 +370,7 @@ func (a *ZiqiangApi) SlidingPlagiarism(c *gin.Context) {
 	}
 	hits, err := service.SlidingPlagiarism(in.Source, in.Suspicious, in.Window, in.Threshold)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "检测失败")
 		return
 	}
 	response.OkWithDetailed(hits, "识别完成", c)
@@ -392,7 +393,7 @@ func (a *ZiqiangApi) SaveGraphEntity(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveEntity(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -413,7 +414,7 @@ func (a *ZiqiangApi) DeleteGraphEntity(c *gin.Context) {
 		return
 	}
 	if err := service.ZiqiangApp.DeleteEntity(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -430,7 +431,7 @@ func (a *ZiqiangApi) DeleteGraphEntity(c *gin.Context) {
 func (a *ZiqiangApi) GetGraphEntities(c *gin.Context) {
 	list, err := service.ZiqiangApp.GetEntities(c.Query("category"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -453,7 +454,7 @@ func (a *ZiqiangApi) SaveGraphEdge(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveEdge(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -474,7 +475,7 @@ func (a *ZiqiangApi) DeleteGraphEdge(c *gin.Context) {
 		return
 	}
 	if err := service.ZiqiangApp.DeleteEdge(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -490,7 +491,7 @@ func (a *ZiqiangApi) DeleteGraphEdge(c *gin.Context) {
 func (a *ZiqiangApi) GetGraph(c *gin.Context) {
 	out, err := service.ZiqiangApp.GetGraph()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)
@@ -510,7 +511,7 @@ func (a *ZiqiangApi) GraphBFS(c *gin.Context) {
 	maxHops, _ := strconv.Atoi(c.DefaultQuery("maxHops", "2"))
 	paths, err := service.ZiqiangApp.GraphBFS(uint(startId), maxHops)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询失败")
 		return
 	}
 	response.OkWithDetailed(paths, "推理成功", c)
@@ -533,7 +534,7 @@ func (a *ZiqiangApi) SaveRegulation(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveRegulation(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -554,7 +555,7 @@ func (a *ZiqiangApi) DeleteRegulation(c *gin.Context) {
 		return
 	}
 	if err := service.ZiqiangApp.DeleteRegulation(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -576,7 +577,7 @@ func (a *ZiqiangApi) GetRegulations(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetRegulations(c.Query("jurisdiction"), c.Query("category"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -596,7 +597,7 @@ func (a *ZiqiangApi) SearchRegulations(c *gin.Context) {
 	topK, _ := strconv.Atoi(c.DefaultQuery("topK", "5"))
 	hits, err := service.ZiqiangApp.SearchRegulations(c.Query("query"), c.Query("jurisdiction"), topK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "检索失败")
 		return
 	}
 	response.OkWithDetailed(hits, "检索成功", c)
@@ -619,7 +620,7 @@ func (a *ZiqiangApi) SaveCase(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SaveCase(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -639,7 +640,7 @@ func (a *ZiqiangApi) SearchCases(c *gin.Context) {
 	topK, _ := strconv.Atoi(c.DefaultQuery("topK", "5"))
 	hits, err := service.ZiqiangApp.SearchCases(c.Query("query"), c.Query("jurisdiction"), topK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "检索失败")
 		return
 	}
 	response.OkWithDetailed(hits, "检索成功", c)
@@ -660,7 +661,7 @@ func (a *ZiqiangApi) GetCases(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetCases(c.Query("jurisdiction"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -689,7 +690,7 @@ func (a *ZiqiangApi) AppendEvidence(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.AppendEvidence(in.Payload, in.BizKey)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "存证失败")
 		return
 	}
 	response.OkWithDetailed(out, "存证成功", c)
@@ -714,7 +715,7 @@ func (a *ZiqiangApi) VerifyEvidenceChain(c *gin.Context) {
 		out, err = service.ZiqiangApp.VerifyChain()
 	}
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "核验失败")
 		return
 	}
 	response.OkWithDetailed(out, "校验完成", c)
@@ -730,7 +731,7 @@ func (a *ZiqiangApi) VerifyEvidenceChain(c *gin.Context) {
 func (a *ZiqiangApi) ChainHead(c *gin.Context) {
 	out, err := service.ZiqiangApp.ChainHead()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)
@@ -751,7 +752,7 @@ func (a *ZiqiangApi) GetEvidenceList(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ZiqiangApp.GetEvidenceList(c.Query("bizKey"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -773,7 +774,7 @@ func (a *ZiqiangApi) GetEvidence(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.GetEvidence(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(out, "获取成功", c)
@@ -796,7 +797,7 @@ func (a *ZiqiangApi) SavePrompt(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.SavePromptTemplate(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(out, "保存成功", c)
@@ -817,7 +818,7 @@ func (a *ZiqiangApi) DeletePrompt(c *gin.Context) {
 		return
 	}
 	if err := service.ZiqiangApp.DeletePromptTemplate(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -834,7 +835,7 @@ func (a *ZiqiangApi) DeletePrompt(c *gin.Context) {
 func (a *ZiqiangApi) GetPrompts(c *gin.Context) {
 	list, err := service.ZiqiangApp.GetPromptTemplates(c.Query("scene"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -863,7 +864,7 @@ func (a *ZiqiangApi) RenderPrompt(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.RenderPromptByName(in.Name, in.Vars)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "渲染失败")
 		return
 	}
 	response.OkWithDetailed(out, "渲染成功", c)
@@ -893,7 +894,7 @@ func (a *ZiqiangApi) QaPatentSearch(c *gin.Context) {
 	}
 	out, err := service.ZiqiangApp.QaPatentSearch(in.Text, in.ImageHash, in.TopK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "问答失败")
 		return
 	}
 	response.OkWithDetailed(out, "评估完成", c)
