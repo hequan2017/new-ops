@@ -4,7 +4,6 @@
 package service
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
@@ -38,7 +37,7 @@ func (s *ExamService) ResumeSession(ticket, userKey string) (questions []model.E
 	}
 	remainSec = remainingSeconds(exam.EndTime, sheet.StartedAt, exam.DurationMin, time.Now())
 	if remainSec <= 0 {
-		return nil, nil, nil, 0, fmt.Errorf("[%d]作答时长已用尽", ErrCodeSheetWindow)
+		return nil, nil, nil, 0, examErr(ErrCodeSheetWindow, "作答时长已用尽")
 	}
 	return questions, sheet, answers, remainSec, nil
 }

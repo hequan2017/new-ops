@@ -5,23 +5,22 @@ package service
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
 const (
-	ErrCodeSheetBad     = 2411
-	ErrCodeSheetWindow  = 2412
-	ErrCodeSheetVer     = 2413
+	ErrCodeSheetBad    = 2411
+	ErrCodeSheetWindow = 2412
+	ErrCodeSheetVer    = 2413
 )
 
 // stripAnswers 拉题脱敏（纯函数，测试锚点）：剥除标准答案
@@ -40,7 +39,7 @@ func checkVersion(current, incoming int) error {
 		return nil
 	}
 	if incoming != current {
-		return fmt.Errorf("[%d]版本冲突（当前 v%d，提交 v%d），请刷新后重试", ErrCodeSheetVer, current, incoming)
+		return examErr(ErrCodeSheetVer, "版本冲突（当前 v%d，提交 v%d），请刷新后重试", current, incoming)
 	}
 	return nil
 }
@@ -48,10 +47,10 @@ func checkVersion(current, incoming int) error {
 // withinExamWindow 作答时间窗校验（纯函数）
 func withinExamWindow(start, end, now time.Time) error {
 	if now.Before(start) {
-		return fmt.Errorf("[%d]考试未开始", ErrCodeSheetWindow)
+		return examErr(ErrCodeSheetWindow, "考试未开始")
 	}
 	if now.After(end) {
-		return fmt.Errorf("[%d]考试已结束", ErrCodeSheetWindow)
+		return examErr(ErrCodeSheetWindow, "考试已结束")
 	}
 	return nil
 }
@@ -60,59 +59,61 @@ func withinExamWindow(start, end, now time.Time) error {
 func (s *ExamService) LoginByTicket(ticket, userKey string) (*model.ExamAnswerSheet, *model.ExamExam, error) {
 	ticket = strings.ToUpper(strings.TrimSpace(ticket))
 	if ticket == "" {
-		return nil, nil, fmt.Errorf("[%d]券码不能为空", ErrCodeSheetBad)
+		return nil, nil, examErr(ErrCodeSheetBad, "券码不能为空")
 	}
-	var cand model.ExamCandidate
-	if err := global.GVA_DB.Where("ticket_code = ?", ticket).First(&cand).Error; err != nil {
-		return nil, nil, fmt.Errorf("[%d]券码无效", ErrCodeSheetBad)
+	db := s.dbh()
+	cand, err := s.repo.FindCandidateByTicket(db, ticket)
+	if err != nil {
+		return nil, nil, examErr(ErrCodeSheetBad, "券码无效")
 	}
-	var exam model.ExamExam
-	if err := global.GVA_DB.First(&exam, cand.ExamId).Error; err != nil {
-		return nil, nil, fmt.Errorf("[%d]考试不存在", ErrCodeExamNotFound)
+	exam, err := s.repo.FindExam(db, cand.ExamId)
+	if err != nil {
+		return nil, nil, examErr(ErrCodeExamNotFound, "考试不存在")
 	}
 	if exam.Status != "ongoing" {
-		return nil, nil, fmt.Errorf("[%d]考试未在进行中（当前 %s）", ErrCodeSheetWindow, exam.Status)
+		return nil, nil, examErr(ErrCodeSheetWindow, "考试未在进行中（当前 %s）", exam.Status)
 	}
 	if err := withinExamWindow(exam.StartTime, exam.EndTime, time.Now()); err != nil {
 		return nil, nil, err
 	}
-	// 关联 userKey（幂等）
+	// 关联 userKey（幂等；旁路留痕，失败不影响登录）
 	if userKey != "" && cand.UserKey != userKey {
-		global.GVA_DB.Model(&cand).Update("user_key", userKey)
+		_ = s.repo.UpdateCandidateColumns(db, cand.ID, map[string]any{"user_key": userKey})
 	}
-	var sheet model.ExamAnswerSheet
-	err := global.GVA_DB.Where("exam_id = ? AND candidate_id = ?", exam.ID, cand.ID).First(&sheet).Error
-	if err == gorm.ErrRecordNotFound {
-		sheet = model.ExamAnswerSheet{
+	sheet, err := s.repo.FindSheetByExamCand(db, exam.ID, cand.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		sheet = &model.ExamAnswerSheet{
 			ExamId: exam.ID, CandidateId: cand.ID,
 			AnswersJSON: "{}", StartedAt: time.Now(), Status: "ongoing",
 		}
-		if err := global.GVA_DB.Create(&sheet).Error; err != nil {
-			return nil, nil, err
+		if err := s.repo.CreateSheet(db, sheet); err != nil {
+			return nil, nil, errx.Wrap(ErrCodeExamStore, "答卷落库失败", err)
 		}
 	} else if err != nil {
-		return nil, nil, err
+		return nil, nil, errx.Wrap(ErrCodeExamStore, "查询答卷失败", err)
 	}
-	global.GVA_DB.Model(&cand).Update("status", "entered")
-	return &sheet, &exam, nil
+	// 状态推进为已入场（旁路留痕，失败不影响登录）
+	_ = s.repo.UpdateCandidateColumns(db, cand.ID, map[string]any{"status": "entered"})
+	return sheet, exam, nil
 }
 
 // GetSheetQuestions 拉题（答卷 + 试卷题目脱敏 + 已存答案）
 func (s *ExamService) GetSheetQuestions(sheetId uint) ([]model.ExamQuestion, *model.ExamAnswerSheet, map[string]string, error) {
-	var sheetRow model.ExamAnswerSheet
-	if err := global.GVA_DB.First(&sheetRow, sheetId).Error; err != nil {
-		return nil, nil, nil, fmt.Errorf("[%d]答卷不存在", ErrCodeSheetBad)
+	db := s.dbh()
+	sheetRow, err := s.repo.FindSheet(db, sheetId)
+	if err != nil {
+		return nil, nil, nil, examErr(ErrCodeSheetBad, "答卷不存在")
 	}
-	var exam model.ExamExam
-	if err := global.GVA_DB.First(&exam, sheetRow.ExamId).Error; err != nil {
-		return nil, nil, nil, err
+	exam, err := s.repo.FindExam(db, sheetRow.ExamId)
+	if err != nil {
+		return nil, nil, nil, errx.Wrap(ErrCodeExamStore, "查询考试失败", err)
 	}
-	var paper model.ExamPaper
-	if err := global.GVA_DB.First(&paper, exam.PaperId).Error; err != nil {
-		return nil, nil, nil, err
+	paper, err := s.repo.FindPaper(db, exam.PaperId)
+	if err != nil {
+		return nil, nil, nil, errx.Wrap(ErrCodeExamStore, "查询试卷失败", err)
 	}
 	if paper.QuestionIds == "" {
-		return []model.ExamQuestion{}, &sheetRow, map[string]string{}, nil
+		return []model.ExamQuestion{}, sheetRow, map[string]string{}, nil
 	}
 	idStrs := strings.Split(paper.QuestionIds, ",")
 	ids := make([]uint, 0, len(idStrs))
@@ -121,29 +122,31 @@ func (s *ExamService) GetSheetQuestions(sheetId uint) ([]model.ExamQuestion, *mo
 			ids = append(ids, uint(id))
 		}
 	}
-	var questions []model.ExamQuestion
-	if err := global.GVA_DB.Where("id IN ?", ids).Find(&questions).Error; err != nil {
-		return nil, nil, nil, err
+	questions, err := s.repo.FindQuestionsByIds(db, ids)
+	if err != nil {
+		return nil, nil, nil, errx.Wrap(ErrCodeExamStore, "拉题失败", err)
 	}
 	questions = stripAnswers(questions)
 	answers := map[string]string{}
 	_ = json.Unmarshal([]byte(sheetRow.AnswersJSON), &answers)
-	return questions, &sheetRow, answers, nil
+	return questions, sheetRow, answers, nil
 }
 
 // SaveAnswers 答案保存（乐观锁幂等；进行中+时间窗校验）
 func (s *ExamService) SaveAnswers(sheetId uint, answers map[string]string, version int) (*model.ExamAnswerSheet, error) {
-	var sheet model.ExamAnswerSheet
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sheet, sheetId).Error; err != nil {
-			return fmt.Errorf("[%d]答卷不存在", ErrCodeSheetBad)
+	var sheet *model.ExamAnswerSheet
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
+		row, err := s.repo.FindSheetLock(tx, sheetId)
+		if err != nil {
+			return examErr(ErrCodeSheetBad, "答卷不存在")
 		}
+		sheet = row
 		if sheet.Status != "ongoing" {
-			return fmt.Errorf("[%d]答卷已交卷，不可再保存", ErrCodeSheetBad)
+			return examErr(ErrCodeSheetBad, "答卷已交卷，不可再保存")
 		}
-		var exam model.ExamExam
-		if err := tx.First(&exam, sheet.ExamId).Error; err != nil {
-			return err
+		exam, err := s.repo.FindExam(tx, sheet.ExamId)
+		if err != nil {
+			return errx.Wrap(ErrCodeExamStore, "查询考试失败", err)
 		}
 		if err := withinExamWindow(exam.StartTime, exam.EndTime, time.Now()); err != nil {
 			return err
@@ -152,41 +155,44 @@ func (s *ExamService) SaveAnswers(sheetId uint, answers map[string]string, versi
 			return err
 		}
 		b, _ := json.Marshal(answers)
-		return tx.Model(&sheet).Updates(map[string]any{"answers_json": string(b), "version": sheet.Version + 1}).Error
+		return s.repo.UpdateSheetColumns(tx, sheet.ID, map[string]any{
+			"answers_json": string(b), "version": sheet.Version + 1,
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
 	sheet.Version++
-	return &sheet, nil
+	return sheet, nil
 }
 
 // SubmitSheet 交卷（行锁状态机防重；幂等返回已交卷答卷）
 func (s *ExamService) SubmitSheet(sheetId uint) (*model.ExamAnswerSheet, error) {
 	var result *model.ExamAnswerSheet
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var sheet model.ExamAnswerSheet
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&sheet, sheetId).Error; err != nil {
-			return fmt.Errorf("[%d]答卷不存在", ErrCodeSheetBad)
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
+		sheet, err := s.repo.FindSheetLock(tx, sheetId)
+		if err != nil {
+			return examErr(ErrCodeSheetBad, "答卷不存在")
 		}
 		if sheet.Status == "submitted" {
-			result = &sheet // 幂等
+			result = sheet // 幂等
 			return nil
 		}
 		now := time.Now()
-		if err := tx.Model(&sheet).Updates(map[string]any{
+		if err := s.repo.UpdateSheetColumns(tx, sheet.ID, map[string]any{
 			"status": "submitted", "submitted_at": now,
-		}).Error; err != nil {
-			return err
+		}); err != nil {
+			return errx.Wrap(ErrCodeExamStore, "交卷落库失败", err)
 		}
 		sheet.Status, sheet.SubmittedAt = "submitted", &now
-		result = &sheet
+		result = sheet
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	global.GVA_DB.Model(&model.ExamCandidate{}).Where("id = ?", result.CandidateId).Update("status", "submitted")
+	// 考生状态推进为已交卷（旁路留痕，失败不影响交卷结果）
+	_ = s.repo.UpdateCandidateColumns(s.dbh(), result.CandidateId, map[string]any{"status": "submitted"})
 	return result, nil
 }
 

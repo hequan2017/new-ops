@@ -4,16 +4,15 @@
 package service
 
 import (
-	"fmt"
+	"errors"
 	"math/rand"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
@@ -53,13 +52,13 @@ func filterDupCandidates(existingNames map[string]bool, names []string) (valid [
 
 // ImportCandidates 名单导入（自动发券；同批次与库内重名跳过）
 func (s *ExamService) ImportCandidates(examId uint, names []string) (imported, skipped int, err error) {
-	var exam model.ExamExam
-	if err := global.GVA_DB.First(&exam, examId).Error; err != nil {
-		return 0, 0, fmt.Errorf("[%d]考试不存在", ErrCodeExamNotFound)
+	db := s.dbh()
+	if _, err = s.repo.FindExam(db, examId); err != nil {
+		return 0, 0, examErr(ErrCodeExamNotFound, "考试不存在")
 	}
-	var existRows []model.ExamCandidate
-	if err := global.GVA_DB.Where("exam_id = ?", examId).Find(&existRows).Error; err != nil {
-		return 0, 0, err
+	existRows, err := s.repo.CandidatesByExam(db, examId)
+	if err != nil {
+		return 0, 0, errx.Wrap(ErrCodeExamStore, "查询考生失败", err)
 	}
 	existingNames := map[string]bool{}
 	for _, c := range existRows {
@@ -75,8 +74,8 @@ func (s *ExamService) ImportCandidates(examId uint, names []string) (imported, s
 	for i, name := range validNames {
 		rows[i] = model.ExamCandidate{ExamId: examId, Name: name, TicketCode: codes[i], Status: "pending"}
 	}
-	if err := global.GVA_DB.CreateInBatches(rows, 500).Error; err != nil {
-		return 0, skipped, err
+	if err = s.repo.CreateCandidatesBatch(db, rows); err != nil {
+		return 0, skipped, errx.Wrap(ErrCodeExamStore, "考生落库失败", err)
 	}
 	return len(rows), skipped, nil
 }
@@ -84,30 +83,28 @@ func (s *ExamService) ImportCandidates(examId uint, names []string) (imported, s
 // ClaimTicket 发券（自助领取；行锁 + 唯一约束幂等）
 func (s *ExamService) ClaimTicket(examId uint, userKey, name string) (*model.ExamCandidate, error) {
 	if strings.TrimSpace(userKey) == "" {
-		return nil, fmt.Errorf("[%d]考生标识不能为空", ErrCodeCandBad)
+		return nil, examErr(ErrCodeCandBad, "考生标识不能为空")
 	}
 	var result *model.ExamCandidate
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
-		var exist model.ExamCandidate
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("exam_id = ? AND user_key = ?", examId, userKey).First(&exist).Error
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
+		exist, err := s.repo.FindCandidateByExamUser(tx, examId, userKey, true)
 		if err == nil {
 			// 幂等：已领取直接返回
 			if name != "" {
-				tx.Model(&exist).Update("name", name)
+				_ = s.repo.UpdateCandidateColumns(tx, exist.ID, map[string]any{"name": name})
 				exist.Name = name
 			}
-			result = &exist
+			result = exist
 			return nil
 		}
-		if err != gorm.ErrRecordNotFound {
-			return err
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return errx.Wrap(ErrCodeExamStore, "查询考生失败", err)
 		}
-		// 新发券：随机码 + 唯一索引兜底
+		// 新发券：随机码 + 唯一索引兜底（落库错误原样上抛——调用方以"事务失败"触发幂等重查）
 		rng := rand.New(rand.NewSource(time.Now().UnixNano() + int64(examId)))
 		code := GenerateTicketCodes(1, rng)[0]
 		row := &model.ExamCandidate{ExamId: examId, Name: name, UserKey: userKey, TicketCode: code, Status: "pending"}
-		if err := tx.Create(row).Error; err != nil {
+		if err := s.repo.CreateCandidate(tx, row); err != nil {
 			return err
 		}
 		result = row
@@ -115,44 +112,39 @@ func (s *ExamService) ClaimTicket(examId uint, userKey, name string) (*model.Exa
 	})
 	if err != nil {
 		// 唯一约束冲突 = 并发重复领取，重查一次幂等返回
-		var exist model.ExamCandidate
-		if qerr := global.GVA_DB.Where("exam_id = ? AND user_key = ?", examId, userKey).First(&exist).Error; qerr == nil {
-			return &exist, nil
+		exist, qerr := s.repo.FindCandidateByExamUser(s.dbh(), examId, userKey, false)
+		if qerr == nil {
+			return exist, nil
 		}
 		return nil, err
 	}
 	return result, nil
 }
 
-// GetCandidates 考生列表
+// GetCandidates 考生列表（examId 过滤，id 升序）
 func (s *ExamService) GetCandidates(examId uint, page, pageSize int) ([]model.ExamCandidate, int64, error) {
+	// 分页口径冻结：page 下限 1、pageSize 钳位 [1,100] 缺省 20——归一后与 data.Page 语义等价
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 20
 	}
-	db := global.GVA_DB.Model(&model.ExamCandidate{})
-	if examId > 0 {
-		db = db.Where("exam_id = ?", examId)
+	list, total, err := s.repo.CandidateList(s.dbh(), examId, page, pageSize)
+	if err != nil {
+		return nil, 0, errx.Wrap(ErrCodeExamStore, "查询考生列表失败", err)
 	}
-	var total int64
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var list []model.ExamCandidate
-	err := db.Order("id").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error
-	return list, total, err
+	return list, total, nil
 }
 
 // DeleteCandidate 删除考生
 func (s *ExamService) DeleteCandidate(id uint) error {
-	res := global.GVA_DB.Delete(&model.ExamCandidate{}, id)
-	if res.Error != nil {
-		return res.Error
+	affected, err := s.repo.DeleteCandidate(s.dbh(), id)
+	if err != nil {
+		return errx.Wrap(ErrCodeExamStore, "删除考生失败", err)
 	}
-	if res.RowsAffected == 0 {
-		return fmt.Errorf("[%d]考生不存在", ErrCodeCandBad)
+	if affected == 0 {
+		return examErr(ErrCodeCandBad, "考生不存在")
 	}
 	return nil
 }

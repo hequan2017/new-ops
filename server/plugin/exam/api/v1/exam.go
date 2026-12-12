@@ -10,6 +10,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
 	"github.com/hequan2017/new-ops/server/plugin/exam/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var Api = new(ExamApi)
@@ -32,7 +33,7 @@ func (a *ExamApi) GetQuestions(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ExamApp.GetQuestions(page, pageSize, c.Query("type"), c.Query("knowledgePoint"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -54,7 +55,7 @@ func (a *ExamApi) SaveQuestion(c *gin.Context) {
 	}
 	q, err := service.ExamApp.SaveQuestion(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(q, "保存成功", c)
@@ -74,7 +75,7 @@ func (a *ExamApi) DeleteQuestion(c *gin.Context) {
 		return
 	}
 	if err := service.ExamApp.DeleteQuestion(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -111,7 +112,7 @@ func (a *ExamApi) ImportQuestions(c *gin.Context) {
 	}
 	imported, skipped, err := service.ExamApp.ImportQuestions(string(content))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "导入失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"imported": imported, "skipped": skipped}, "导入完成", c)
@@ -126,7 +127,7 @@ func (a *ExamApi) ImportQuestions(c *gin.Context) {
 func (a *ExamApi) GetPapers(c *gin.Context) {
 	list, err := service.ExamApp.GetPapers()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -148,7 +149,7 @@ func (a *ExamApi) SavePaper(c *gin.Context) {
 	}
 	p, err := service.ExamApp.SavePaper(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(p, "保存成功", c)
@@ -170,7 +171,7 @@ func (a *ExamApi) ComposePaper(c *gin.Context) {
 	}
 	p, err := service.ExamApp.ComposePaper(in.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "组卷失败")
 		return
 	}
 	response.OkWithDetailed(p, "组卷完成", c)
@@ -190,7 +191,7 @@ func (a *ExamApi) DeletePaper(c *gin.Context) {
 		return
 	}
 	if err := service.ExamApp.DeletePaper(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -211,7 +212,7 @@ type composeIn struct {
 func (a *ExamApi) GetExams(c *gin.Context) {
 	list, err := service.ExamApp.GetExams(c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -233,7 +234,7 @@ func (a *ExamApi) SaveExam(c *gin.Context) {
 	}
 	e, err := service.ExamApp.SaveExam(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(e, "保存成功", c)
@@ -255,7 +256,7 @@ func (a *ExamApi) TransitionExam(c *gin.Context) {
 	}
 	e, err := service.ExamApp.TransitionExam(in.ID, in.To)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "流转失败")
 		return
 	}
 	response.OkWithDetailed(e, "流转成功", c)
@@ -275,7 +276,7 @@ func (a *ExamApi) DeleteExam(c *gin.Context) {
 		return
 	}
 	if err := service.ExamApp.DeleteExam(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -302,7 +303,7 @@ func (a *ExamApi) GetCandidates(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ExamApp.GetCandidates(uint(examId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -324,7 +325,7 @@ func (a *ExamApi) ImportCandidates(c *gin.Context) {
 	}
 	imported, skipped, err := service.ExamApp.ImportCandidates(in.ExamId, in.Names)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "导入失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"imported": imported, "skipped": skipped}, "导入完成", c)
@@ -345,7 +346,7 @@ func (a *ExamApi) ClaimTicket(c *gin.Context) {
 	}
 	cand, err := service.ExamApp.ClaimTicket(in.ExamId, in.UserKey, in.Name)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "领取失败")
 		return
 	}
 	response.OkWithDetailed(cand, "领取成功", c)
@@ -365,7 +366,7 @@ func (a *ExamApi) DeleteCandidate(c *gin.Context) {
 		return
 	}
 	if err := service.ExamApp.DeleteCandidate(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -386,7 +387,7 @@ func (a *ExamApi) LoginByTicket(c *gin.Context) {
 	}
 	sheet, exam, err := service.ExamApp.LoginByTicket(in.Ticket, in.UserKey)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "登录失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"sheet": sheet, "exam": gin.H{"id": exam.ID, "name": exam.Name, "durationMin": exam.DurationMin, "endTime": exam.EndTime}}, "登录成功", c)
@@ -407,7 +408,7 @@ func (a *ExamApi) GetSheetQuestions(c *gin.Context) {
 	}
 	qs, sheet, answers, err := service.ExamApp.GetSheetQuestions(uint(sheetId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"questions": qs, "sheet": sheet, "answers": answers}, "获取成功", c)
@@ -428,7 +429,7 @@ func (a *ExamApi) SaveAnswers(c *gin.Context) {
 	}
 	sheet, err := service.ExamApp.SaveAnswers(in.SheetId, in.Answers, in.Version)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(sheet, "保存成功", c)
@@ -450,7 +451,7 @@ func (a *ExamApi) SubmitSheet(c *gin.Context) {
 	}
 	sheet, err := service.ExamApp.SubmitSheet(in.SheetId)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "交卷失败")
 		return
 	}
 	response.OkWithDetailed(sheet, "交卷成功", c)
@@ -472,7 +473,7 @@ func (a *ExamApi) RunGrade(c *gin.Context) {
 	}
 	total, err := service.ExamApp.GradeSheet(in.SheetId, in.JudgeModelId, in.MultiPartial)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "判分失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"total": total}, "判分完成", c)
@@ -493,7 +494,7 @@ func (a *ExamApi) GetGrades(c *gin.Context) {
 	}
 	list, err := service.ExamApp.GetExamGrades(uint(sheetId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -515,7 +516,7 @@ func (a *ExamApi) PublishScores(c *gin.Context) {
 	}
 	published, err := service.ExamApp.PublishScores(in.ExamId, in.JudgeModelId, in.MultiPartial)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "发布失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"published": published}, "发布完成", c)
@@ -536,7 +537,7 @@ func (a *ExamApi) GetScores(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.ExamApp.GetScores(uint(examId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -557,7 +558,7 @@ func (a *ExamApi) ExportScores(c *gin.Context) {
 	}
 	csvText, err := service.ExamApp.ExportScores(uint(examId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "导出失败")
 		return
 	}
 	response.OkWithDetailed(csvText, "导出成功", c)
@@ -578,7 +579,7 @@ func (a *ExamApi) RegisterNode(c *gin.Context) {
 	}
 	node, err := service.ExamApp.RegisterNode(in.NodeKey, in.Name, in.Region)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "注册失败")
 		return
 	}
 	response.OkWithDetailed(node, "注册成功", c)
@@ -600,7 +601,7 @@ func (a *ExamApi) NodeHeartbeat(c *gin.Context) {
 	}
 	node, err := service.ExamApp.NodeHeartbeat(in.NodeKey, in.Load)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "心跳失败")
 		return
 	}
 	response.OkWithDetailed(node, "心跳成功", c)
@@ -615,7 +616,7 @@ func (a *ExamApi) NodeHeartbeat(c *gin.Context) {
 func (a *ExamApi) GetNodes(c *gin.Context) {
 	list, err := service.ExamApp.GetNodes()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -636,7 +637,7 @@ func (a *ExamApi) AssignShard(c *gin.Context) {
 	}
 	shard, err := service.ExamApp.AssignShard(in.ExamId, in.SheetId, in.Region)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "分配失败")
 		return
 	}
 	response.OkWithDetailed(shard, "分配成功", c)
@@ -657,7 +658,7 @@ func (a *ExamApi) ReportBehavior(c *gin.Context) {
 		return
 	}
 	if err := service.ExamApp.ReportBehavior(in.SheetId, in.Event, in.Detail); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "上报失败")
 		return
 	}
 	response.OkWithMessage("上报成功", c)
@@ -678,7 +679,7 @@ func (a *ExamApi) GetBehaviorStats(c *gin.Context) {
 	}
 	stats, err := service.ExamApp.GetBehaviorStats(uint(sheetId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(stats, "获取成功", c)
@@ -700,7 +701,7 @@ func (a *ExamApi) CheckSimilarity(c *gin.Context) {
 	}
 	pairs, err := service.ExamApp.CheckSimilarity(in.ExamId, in.SampleSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "抽查失败")
 		return
 	}
 	response.OkWithDetailed(pairs, "抽查完成", c)
@@ -721,7 +722,7 @@ func (a *ExamApi) TerminalRegister(c *gin.Context) {
 	}
 	node, err := service.ExamApp.RegisterNode(in.NodeKey, in.Name, in.Region)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "注册失败")
 		return
 	}
 	response.OkWithDetailed(node, "注册成功", c)
@@ -742,12 +743,12 @@ func (a *ExamApi) TerminalHeartbeat(c *gin.Context) {
 		return
 	}
 	if _, err := service.ExamApp.VerifyTerminalKey(in.NodeKey); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "终端未授权")
 		return
 	}
 	node, err := service.ExamApp.NodeHeartbeat(in.NodeKey, in.Load)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "心跳失败")
 		return
 	}
 	response.OkWithDetailed(node, "心跳成功", c)
@@ -762,12 +763,12 @@ func (a *ExamApi) TerminalHeartbeat(c *gin.Context) {
 // @Router /exam/terminal/exams [get]
 func (a *ExamApi) TerminalExams(c *gin.Context) {
 	if _, err := service.ExamApp.VerifyTerminalKey(c.GetHeader("X-Terminal-Key")); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "终端未授权")
 		return
 	}
 	list, err := service.ExamApp.ListTerminalExams()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -789,7 +790,7 @@ func (a *ExamApi) TerminalResume(c *gin.Context) {
 	}
 	qs, sheet, answers, remainSec, err := service.ExamApp.ResumeSession(in.Ticket, in.UserKey)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "恢复失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"questions": qs, "sheet": sheet, "answers": answers, "remainSec": remainSec}, "恢复成功", c)
@@ -811,7 +812,7 @@ func (a *ExamApi) TerminalSaveAnswers(c *gin.Context) {
 	}
 	sheet, err := service.ExamApp.SaveAnswers(in.SheetId, in.Answers, in.Version)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存失败")
 		return
 	}
 	response.OkWithDetailed(sheet, "保存成功", c)
@@ -833,7 +834,7 @@ func (a *ExamApi) TerminalSubmit(c *gin.Context) {
 	}
 	sheet, err := service.ExamApp.SubmitSheet(in.SheetId)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "交卷失败")
 		return
 	}
 	response.OkWithDetailed(sheet, "交卷成功", c)
@@ -855,7 +856,7 @@ func (a *ExamApi) RunPractice(c *gin.Context) {
 	}
 	log, err := service.ExamApp.RunPractice(in.SheetId, in.QuestionId, in.Channel, in.Target, in.Input)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "执行失败")
 		return
 	}
 	response.OkWithDetailed(log, "执行完成", c)
@@ -878,7 +879,7 @@ func (a *ExamApi) GetPracticeLogs(c *gin.Context) {
 	questionId, _ := strconv.ParseUint(c.Query("questionId"), 10, 64)
 	list, err := service.ExamApp.GetPracticeLogs(uint(sheetId), uint(questionId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "获取失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

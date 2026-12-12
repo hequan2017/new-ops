@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
@@ -130,27 +130,22 @@ func findSuspiciousPairs(answers []SheetAnswer, sampleSize int) []SuspiciousPair
 // ReportBehavior 行为上报（答卷存在性校验 + 白名单）
 func (s *ExamService) ReportBehavior(sheetId uint, event, detail string) error {
 	if !ValidBehaviorEvent(event) {
-		return fmt.Errorf("[%d]不支持的行为事件: %s", ErrCodeCheatBad, event)
+		return examErr(ErrCodeCheatBad, "不支持的行为事件: %s", event)
 	}
-	var sheet model.ExamAnswerSheet
-	if err := global.GVA_DB.First(&sheet, sheetId).Error; err != nil {
-		return fmt.Errorf("[%d]答卷不存在", ErrCodeSheetBad)
+	if _, err := s.repo.FindSheet(s.dbh(), sheetId); err != nil {
+		return examErr(ErrCodeSheetBad, "答卷不存在")
 	}
-	return global.GVA_DB.Create(&model.ExamBehavior{SheetId: sheetId, Event: event, Detail: detail}).Error
+	if err := s.repo.CreateBehavior(s.dbh(), &model.ExamBehavior{SheetId: sheetId, Event: event, Detail: detail}); err != nil {
+		return errx.Wrap(ErrCodeExamStore, "行为留痕落库失败", err)
+	}
+	return nil
 }
 
 // GetBehaviorStats 行为计数（按事件聚合）
 func (s *ExamService) GetBehaviorStats(sheetId uint) (map[string]int64, error) {
-	type row struct {
-		Event string
-		Cnt   int64
-	}
-	var rows []row
-	err := global.GVA_DB.Model(&model.ExamBehavior{}).
-		Select("event, COUNT(*) as cnt").Where("sheet_id = ?", sheetId).
-		Group("event").Find(&rows).Error
+	rows, err := s.repo.BehaviorStats(s.dbh(), sheetId)
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeExamStore, "查询行为计数失败", err)
 	}
 	out := map[string]int64{}
 	for _, r := range rows {
@@ -161,9 +156,10 @@ func (s *ExamService) GetBehaviorStats(sheetId uint) (map[string]int64, error) {
 
 // CheckSimilarity 相似度抽查（同考次已交卷答卷主观题答案两两比对）
 func (s *ExamService) CheckSimilarity(examId uint, sampleSize int) ([]SuspiciousPair, error) {
-	var sheets []model.ExamAnswerSheet
-	if err := global.GVA_DB.Where("exam_id = ? AND status = 'submitted'", examId).Find(&sheets).Error; err != nil {
-		return nil, err
+	db := s.dbh()
+	sheets, err := s.repo.SheetsSubmittedByExam(db, examId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "查询答卷失败", err)
 	}
 	if len(sheets) < 2 {
 		return []SuspiciousPair{}, nil
@@ -176,19 +172,18 @@ func (s *ExamService) CheckSimilarity(examId uint, sampleSize int) ([]Suspicious
 		if len(ansMap) == 0 {
 			continue
 		}
-		var qs []model.ExamQuestion
-		var exam model.ExamExam
-		if err := global.GVA_DB.First(&exam, sheet.ExamId).Error; err != nil {
+		exam, err := s.repo.FindExam(db, sheet.ExamId)
+		if err != nil {
 			continue
 		}
-		var paper model.ExamPaper
-		if err := global.GVA_DB.First(&paper, exam.PaperId).Error; err != nil {
+		paper, err := s.repo.FindPaper(db, exam.PaperId)
+		if err != nil {
 			continue
 		}
 		if paper.QuestionIds == "" {
 			continue
 		}
-		global.GVA_DB.Where("id IN ? AND type IN ?", paperQuestionIds(paper.QuestionIds), []string{"short", "practice"}).Find(&qs)
+		qs, _ := s.repo.FindQuestionsByIdsAndTypes(db, paperQuestionIds(paper.QuestionIds), []string{"short", "practice"})
 		for _, q := range qs {
 			if a := ansMap[fmt.Sprintf("%d", q.ID)]; strings.TrimSpace(a) != "" {
 				answers = append(answers, SheetAnswer{SheetId: sheet.ID, Answer: a})

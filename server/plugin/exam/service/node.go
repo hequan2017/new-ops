@@ -4,16 +4,15 @@
 package service
 
 import (
-	"fmt"
+	"errors"
 	"sort"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
@@ -36,7 +35,7 @@ func pickNode(nodes []model.ExamNode, preferRegion string) (string, error) {
 		}
 	}
 	if len(candidates) == 0 {
-		return "", fmt.Errorf("[%d]无在线考试节点", ErrCodeNodeBad)
+		return "", examErr(ErrCodeNodeBad, "无在线考试节点")
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		ri, rj := candidates[i].Region == preferRegion, candidates[j].Region == preferRegion
@@ -56,20 +55,20 @@ func pickNode(nodes []model.ExamNode, preferRegion string) (string, error) {
 // RegisterNode 注册/更新节点（upsert 幂等）
 func (s *ExamService) RegisterNode(nodeKey, name, region string) (*model.ExamNode, error) {
 	if strings.TrimSpace(nodeKey) == "" {
-		return nil, fmt.Errorf("[%d]节点标识不能为空", ErrCodeNodeBad)
+		return nil, examErr(ErrCodeNodeBad, "节点标识不能为空")
 	}
-	var node model.ExamNode
-	err := global.GVA_DB.Where("node_key = ?", nodeKey).First(&node).Error
-	if err == gorm.ErrRecordNotFound {
-		node = model.ExamNode{NodeKey: nodeKey, Name: name, Region: region,
+	db := s.dbh()
+	node, err := s.repo.FindNodeByKey(db, nodeKey)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		node = &model.ExamNode{NodeKey: nodeKey, Name: name, Region: region,
 			LastHeartbeat: time.Now(), Status: "online"}
-		if err := global.GVA_DB.Create(&node).Error; err != nil {
-			return nil, err
+		if err := s.repo.CreateNode(db, node); err != nil {
+			return nil, errx.Wrap(ErrCodeExamStore, "节点注册落库失败", err)
 		}
-		return &node, nil
+		return node, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeExamStore, "查询节点失败", err)
 	}
 	updates := map[string]any{"last_heartbeat": time.Now(), "status": "online"}
 	if name != "" {
@@ -78,29 +77,29 @@ func (s *ExamService) RegisterNode(nodeKey, name, region string) (*model.ExamNod
 	if region != "" {
 		updates["region"] = region
 	}
-	if err := global.GVA_DB.Model(&node).Updates(updates).Error; err != nil {
-		return nil, err
+	if err := s.repo.UpdateNodeColumns(db, node.ID, updates); err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "节点更新失败", err)
 	}
 	node.Status = "online"
-	return &node, nil
+	return node, nil
 }
 
 // NodeHeartbeat 心跳（不存在自动注册；负载回传）
 func (s *ExamService) NodeHeartbeat(nodeKey string, load int) (*model.ExamNode, error) {
-	var node model.ExamNode
-	if err := global.GVA_DB.Where("node_key = ?", nodeKey).First(&node).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	node, err := s.repo.FindNodeByKey(s.dbh(), nodeKey)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return s.RegisterNode(nodeKey, "", "")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeExamStore, "查询节点失败", err)
 	}
-	if err := global.GVA_DB.Model(&node).Updates(map[string]any{
+	if err := s.repo.UpdateNodeColumns(s.dbh(), node.ID, map[string]any{
 		"last_heartbeat": time.Now(), "load": load, "status": "online",
-	}).Error; err != nil {
-		return nil, err
+	}); err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "节点心跳落库失败", err)
 	}
 	node.Load, node.Status = load, "online"
-	return &node, nil
+	return node, nil
 }
 
 // MarkStaleNodesOffline 超时节点批量离线（返回离线数）
@@ -109,48 +108,50 @@ func (s *ExamService) MarkStaleNodesOffline(staleMinutes int) (int64, error) {
 		staleMinutes = nodeStaleDefaultMin
 	}
 	threshold := time.Now().Add(-time.Duration(staleMinutes) * time.Minute)
-	res := global.GVA_DB.Model(&model.ExamNode{}).
-		Where("status = 'online' AND last_heartbeat < ?", threshold).Update("status", "offline")
-	return res.RowsAffected, res.Error
+	affected, err := s.repo.NodesMarkStaleOffline(s.dbh(), threshold)
+	if err != nil {
+		return 0, errx.Wrap(ErrCodeExamStore, "离线清扫失败", err)
+	}
+	return affected, nil
 }
 
 // GetNodes 节点列表
 func (s *ExamService) GetNodes() ([]model.ExamNode, error) {
-	var list []model.ExamNode
-	err := global.GVA_DB.Order("region, load").Find(&list).Error
-	return list, err
+	list, err := s.repo.NodeList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "查询节点列表失败", err)
+	}
+	return list, nil
 }
 
 // AssignShard 领卷分片（行锁事务 + sheetId 唯一幂等）
 func (s *ExamService) AssignShard(examId, sheetId uint, preferRegion string) (*model.ExamShard, error) {
 	var result *model.ExamShard
-	err := global.GVA_DB.Transaction(func(tx *gorm.DB) error {
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
 		// 幂等：已分配直接返回
-		var exist model.ExamShard
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("sheet_id = ?", sheetId).First(&exist).Error
+		exist, err := s.repo.FindShardBySheetLock(tx, sheetId)
 		if err == nil {
-			result = &exist
+			result = exist
 			return nil
 		}
-		if err != gorm.ErrRecordNotFound {
-			return err
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return errx.Wrap(ErrCodeExamStore, "查询分片失败", err)
 		}
 		// 候选节点（行锁防并发同择）
-		var nodes []model.ExamNode
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("status = 'online'").Find(&nodes).Error; err != nil {
-			return err
+		nodes, err := s.repo.FindNodesOnlineLock(tx)
+		if err != nil {
+			return errx.Wrap(ErrCodeExamStore, "查询在线节点失败", err)
 		}
 		nodeKey, err := pickNode(nodes, preferRegion)
 		if err != nil {
 			return err
 		}
 		shard := &model.ExamShard{ExamId: examId, SheetId: sheetId, NodeKey: nodeKey, IssuedAt: time.Now()}
-		if err := tx.Create(shard).Error; err != nil {
-			return err
+		if err := s.repo.CreateShard(tx, shard); err != nil {
+			return errx.Wrap(ErrCodeExamStore, "分片落库失败", err)
 		}
-		if err := tx.Model(&model.ExamNode{}).Where("node_key = ?", nodeKey).
-			UpdateColumn("load", gorm.Expr("load + 1")).Error; err != nil {
-			return err
+		if err := s.repo.BumpNodeLoad(tx, nodeKey); err != nil {
+			return errx.Wrap(ErrCodeExamStore, "节点负载累加失败", err)
 		}
 		result = shard
 		return nil

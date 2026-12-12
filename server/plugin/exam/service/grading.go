@@ -13,9 +13,9 @@ import (
 
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
 	llmopsService "github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
@@ -173,14 +173,14 @@ func extractJSONObject(text string) (string, bool) {
 func ParseGradeScore(text string) (float64, string, error) {
 	obj, ok := extractJSONObject(text)
 	if !ok {
-		return 0, "", fmt.Errorf("[%d]评判输出解析失败", ErrCodeGradeJudge)
+		return 0, "", examErr(ErrCodeGradeJudge, "评判输出解析失败")
 	}
 	var parsed struct {
 		Score  *float64 `json:"score"`
 		Reason string   `json:"reason"`
 	}
 	if err := json.Unmarshal([]byte(obj), &parsed); err != nil || parsed.Score == nil {
-		return 0, "", fmt.Errorf("[%d]评判输出解析失败", ErrCodeGradeJudge)
+		return 0, "", examErr(ErrCodeGradeJudge, "评判输出解析失败")
 	}
 	score := *parsed.Score
 	if score < 0 {
@@ -228,20 +228,21 @@ func gradeQuestions(qs []model.ExamQuestion, answers map[string]string, multiPar
 
 // GradeSheet 整卷判分（submitted 态前置；结果落库；返回总分）
 func (s *ExamService) GradeSheet(sheetId uint, judgeModelId uint, multiPartial bool) (float64, error) {
-	var sheet model.ExamAnswerSheet
-	if err := global.GVA_DB.First(&sheet, sheetId).Error; err != nil {
-		return 0, fmt.Errorf("[%d]答卷不存在", ErrCodeSheetBad)
+	db := s.dbh()
+	sheet, err := s.repo.FindSheet(db, sheetId)
+	if err != nil {
+		return 0, examErr(ErrCodeSheetBad, "答卷不存在")
 	}
 	if sheet.Status != "submitted" {
-		return 0, fmt.Errorf("[%d]答卷未交卷（状态 %s）", ErrCodeGradeState, sheet.Status)
+		return 0, examErr(ErrCodeGradeState, "答卷未交卷（状态 %s）", sheet.Status)
 	}
-	var exam model.ExamExam
-	if err := global.GVA_DB.First(&exam, sheet.ExamId).Error; err != nil {
-		return 0, err
+	exam, err := s.repo.FindExam(db, sheet.ExamId)
+	if err != nil {
+		return 0, errx.Wrap(ErrCodeExamStore, "查询考试失败", err)
 	}
-	var paper model.ExamPaper
-	if err := global.GVA_DB.First(&paper, exam.PaperId).Error; err != nil {
-		return 0, err
+	paper, err := s.repo.FindPaper(db, exam.PaperId)
+	if err != nil {
+		return 0, errx.Wrap(ErrCodeExamStore, "查询试卷失败", err)
 	}
 	questions, _, answers, err := s.GetSheetQuestions(sheetId)
 	if err != nil {
@@ -249,8 +250,8 @@ func (s *ExamService) GradeSheet(sheetId uint, judgeModelId uint, multiPartial b
 	}
 	// 拉题已脱敏，重取含答案版本
 	if paper.QuestionIds != "" {
-		if err := global.GVA_DB.Where("id IN ?", paperQuestionIds(paper.QuestionIds)).Find(&questions).Error; err != nil {
-			return 0, err
+		if questions, err = s.repo.FindQuestionsByIds(db, paperQuestionIds(paper.QuestionIds)); err != nil {
+			return 0, errx.Wrap(ErrCodeExamStore, "拉题失败", err)
 		}
 	}
 	_ = json.Unmarshal([]byte(sheet.AnswersJSON), &answers)
@@ -269,14 +270,14 @@ func (s *ExamService) GradeSheet(sheetId uint, judgeModelId uint, multiPartial b
 		}
 	}
 	grades, total := gradeQuestions(questions, answers, multiPartial, judge)
-	if err := global.GVA_DB.Where("sheet_id = ?", sheetId).Delete(&model.ExamGrade{}).Error; err != nil {
-		return 0, err
+	if err := s.repo.DeleteGradesBySheet(db, sheetId); err != nil {
+		return 0, errx.Wrap(ErrCodeExamStore, "清空旧判分明细失败", err)
 	}
 	for i := range grades {
 		grades[i].SheetId = sheetId
 	}
-	if err := global.GVA_DB.CreateInBatches(grades, 200).Error; err != nil {
-		return 0, err
+	if err := s.repo.CreateGradesBatch(db, grades); err != nil {
+		return 0, errx.Wrap(ErrCodeExamStore, "判分明细落库失败", err)
 	}
 	return total, nil
 }
@@ -308,7 +309,9 @@ type GradeIn struct {
 
 // GetExamGrades 判分明细查询
 func (s *ExamService) GetExamGrades(sheetId uint) ([]model.ExamGrade, error) {
-	var list []model.ExamGrade
-	err := global.GVA_DB.Where("sheet_id = ?", sheetId).Order("question_id").Find(&list).Error
-	return list, err
+	list, err := s.repo.GradeListBySheet(s.dbh(), sheetId)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "查询判分明细失败", err)
+	}
+	return list, nil
 }

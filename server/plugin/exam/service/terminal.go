@@ -4,11 +4,10 @@
 package service
 
 import (
-	"fmt"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/exam/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码（exam 段续用）
@@ -17,16 +16,16 @@ const ErrCodeTermAuth = 2419
 // VerifyTerminalKey 终端机器码白名单校验（存在 + online）
 func (s *ExamService) VerifyTerminalKey(nodeKey string) (*model.ExamNode, error) {
 	if nodeKey == "" {
-		return nil, fmt.Errorf("[%d]终端标识缺失", ErrCodeTermAuth)
+		return nil, examErr(ErrCodeTermAuth, "终端标识缺失")
 	}
-	var node model.ExamNode
-	if err := global.GVA_DB.Where("node_key = ?", nodeKey).First(&node).Error; err != nil {
-		return nil, fmt.Errorf("[%d]终端未注册", ErrCodeTermAuth)
+	node, err := s.repo.FindNodeByKey(s.dbh(), nodeKey)
+	if err != nil {
+		return nil, examErr(ErrCodeTermAuth, "终端未注册")
 	}
 	if node.Status != "online" {
-		return nil, fmt.Errorf("[%d]终端已离线，请重新注册", ErrCodeTermAuth)
+		return nil, examErr(ErrCodeTermAuth, "终端已离线，请重新注册")
 	}
-	return &node, nil
+	return node, nil
 }
 
 // TerminalExam 终端视角的可考场次（脱敏：不暴露试卷 ID 与规则）
@@ -58,9 +57,9 @@ func filterOngoingExams(exams []model.ExamExam, now time.Time) []TerminalExam {
 
 // ListTerminalExams 终端拉取可考列表
 func (s *ExamService) ListTerminalExams() ([]TerminalExam, error) {
-	var exams []model.ExamExam
-	if err := global.GVA_DB.Where("status = 'ongoing'").Find(&exams).Error; err != nil {
-		return nil, err
+	exams, err := s.repo.ExamsOngoing(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeExamStore, "查询考试列表失败", err)
 	}
 	return filterOngoingExams(exams, time.Now()), nil
 }
