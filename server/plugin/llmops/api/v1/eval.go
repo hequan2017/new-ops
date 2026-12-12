@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetEvalRuns 评估任务列表
@@ -24,7 +25,7 @@ func (a *LlmopsApi) GetEvalRuns(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 	list, total, err := service.LlmopsService.GetEvalRuns(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -46,7 +47,7 @@ func (a *LlmopsApi) SaveEvalRun(c *gin.Context) {
 	}
 	run, err := service.LlmopsService.SaveEvalRun(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(run, "保存成功", c)
@@ -89,7 +90,7 @@ func (a *LlmopsApi) GetEvalResults(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetEvalResults(uint(runId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -104,7 +105,7 @@ func (a *LlmopsApi) GetEvalResults(c *gin.Context) {
 func (a *LlmopsApi) GetArtifacts(c *gin.Context) {
 	list, err := service.LlmopsService.GetArtifacts()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -126,7 +127,7 @@ func (a *LlmopsApi) RegisterArtifact(c *gin.Context) {
 	}
 	art, err := service.LlmopsService.RegisterArtifact(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(art, "登记成功", c)
@@ -146,7 +147,7 @@ func (a *LlmopsApi) DeleteArtifact(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteArtifact(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

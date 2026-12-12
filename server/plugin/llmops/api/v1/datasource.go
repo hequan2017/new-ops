@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetDataSources 数据源列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetDataSources(c *gin.Context) {
 	list, err := service.LlmopsService.GetDataSources()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -62,7 +63,7 @@ func (a *LlmopsApi) DeleteDataSource(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteDataSource(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -89,7 +90,7 @@ func (a *LlmopsApi) TestDataSource(c *gin.Context) {
 		err = service.LlmopsService.TestDataSourceDirect(&in)
 	}
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("连接成功", c)

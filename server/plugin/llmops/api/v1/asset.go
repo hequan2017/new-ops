@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // categorizeReq 资产挂分类/打标签请求
@@ -64,7 +65,7 @@ func (a *LlmopsApi) GetAsset(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.GetAsset(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "获取成功", c)
@@ -84,7 +85,7 @@ func (a *LlmopsApi) DeleteAsset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteAsset(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -105,7 +106,7 @@ func (a *LlmopsApi) SaveCategory(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.SaveCategory(&cat); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(cat, "保存成功", c)
@@ -121,7 +122,7 @@ func (a *LlmopsApi) SaveCategory(c *gin.Context) {
 func (a *LlmopsApi) GetCategoryTree(c *gin.Context) {
 	tree, err := service.LlmopsService.GetCategoryTree()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(tree, "获取成功", c)
@@ -141,7 +142,7 @@ func (a *LlmopsApi) DeleteCategory(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteCategory(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -162,7 +163,7 @@ func (a *LlmopsApi) CategorizeAsset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.AssignAssetCategory(req.AssetId, req.CategoryId, req.Tags); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("操作成功", c)
@@ -187,7 +188,7 @@ func (a *LlmopsApi) GetAssetEvents(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.GetAssetEvents(uint(assetId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -206,7 +207,7 @@ func (a *LlmopsApi) GetRecycleBin(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.GetRecycleBin(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -226,7 +227,7 @@ func (a *LlmopsApi) RestoreAsset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.RestoreAsset(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("恢复成功", c)
@@ -246,7 +247,7 @@ func (a *LlmopsApi) PurgeAsset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.PurgeAsset(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("清除成功", c)

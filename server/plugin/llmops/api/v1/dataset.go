@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetDatasets 数据集列表
@@ -21,7 +22,7 @@ import (
 func (a *LlmopsApi) GetDatasets(c *gin.Context) {
 	list, err := service.LlmopsService.GetDatasets(c.Query("purpose"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -43,7 +44,7 @@ func (a *LlmopsApi) SaveDataset(c *gin.Context) {
 	}
 	d, err := service.LlmopsService.SaveDataset(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(d, "保存成功", c)
@@ -63,7 +64,7 @@ func (a *LlmopsApi) DeleteDataset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteDataset(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -85,7 +86,7 @@ func (a *LlmopsApi) ImportDatasetContent(c *gin.Context) {
 	}
 	valid, errs, err := service.LlmopsService.ImportDatasetContent(in.ID, in.Content, in.Purpose)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"valid": valid, "errors": errs}, "导入完成", c)
@@ -106,7 +107,7 @@ func (a *LlmopsApi) ExportDataset(c *gin.Context) {
 	}
 	content, filename, err := service.LlmopsService.ExportDataset(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"content": content, "filename": filename}, "导出成功", c)
@@ -127,7 +128,7 @@ func (a *LlmopsApi) GetDatasetRefs(c *gin.Context) {
 	}
 	refs, err := service.LlmopsService.GetDatasetRefs(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(refs, "获取成功", c)

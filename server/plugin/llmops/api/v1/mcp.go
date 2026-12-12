@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetMcpTools MCP 工具列表
@@ -19,7 +20,7 @@ import (
 func (a *LlmopsApi) GetMcpTools(c *gin.Context) {
 	list, err := service.LlmopsService.GetMcpTools()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -61,7 +62,7 @@ func (a *LlmopsApi) DeleteMcpTool(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteMcpTool(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

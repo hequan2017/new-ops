@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetKnowledges 知识库列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetKnowledges(c *gin.Context) {
 	list, err := service.LlmopsService.GetKnowledges()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -42,7 +43,7 @@ func (a *LlmopsApi) SaveKnowledge(c *gin.Context) {
 	}
 	kb, err := service.LlmopsService.SaveKnowledge(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(kb, "保存成功", c)
@@ -62,7 +63,7 @@ func (a *LlmopsApi) DeleteKnowledge(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteKnowledge(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -84,7 +85,7 @@ func (a *LlmopsApi) IngestKnowledgeDoc(c *gin.Context) {
 	}
 	doc, err := service.LlmopsService.IngestDocument(in.KbId, in.AssetId, in.Title, in.Text)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(doc, "入库成功", c)
@@ -109,7 +110,7 @@ func (a *LlmopsApi) GetKnowledgeDocs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.GetKnowledgeDocs(uint(kbId), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -129,7 +130,7 @@ func (a *LlmopsApi) DeleteKnowledgeDoc(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteKnowledgeDoc(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

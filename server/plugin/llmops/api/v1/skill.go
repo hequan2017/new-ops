@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetSkills 技能列表
@@ -22,7 +23,7 @@ import (
 func (a *LlmopsApi) GetSkills(c *gin.Context) {
 	list, err := service.LlmopsService.GetSkills(c.Query("type"), c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -44,7 +45,7 @@ func (a *LlmopsApi) SaveSkill(c *gin.Context) {
 	}
 	sk, err := service.LlmopsService.SaveSkill(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(sk, "保存成功", c)
@@ -64,7 +65,7 @@ func (a *LlmopsApi) DeleteSkill(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteSkill(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -108,7 +109,7 @@ func (a *LlmopsApi) ExportSkillPackage(c *gin.Context) {
 	}
 	pkg, err := service.LlmopsService.ExportSkillPackage(in.Ids)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(pkg, "导出成功", c)
@@ -130,7 +131,7 @@ func (a *LlmopsApi) ImportSkillPackage(c *gin.Context) {
 	}
 	imported, conflicts, err := service.LlmopsService.ImportSkillPackage(in.Raw, in.Overwrite)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"imported": imported, "conflicts": conflicts}, "导入完成", c)
@@ -145,7 +146,7 @@ func (a *LlmopsApi) ImportSkillPackage(c *gin.Context) {
 func (a *LlmopsApi) GetSkillTokens(c *gin.Context) {
 	list, err := service.LlmopsService.GetSkillTokens()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -188,7 +189,7 @@ func (a *LlmopsApi) RevokeSkillToken(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.RevokeSkillToken(req.ID); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("已吊销", c)
@@ -230,7 +231,7 @@ func (a *LlmopsApi) GetSkillCallLogs(c *gin.Context) {
 	tokenId, _ := strconv.ParseUint(c.Query("tokenId"), 10, 64)
 	list, total, err := service.LlmopsService.GetSkillCallLogs(page, pageSize, uint(tokenId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

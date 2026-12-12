@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetDeploys 部署列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetDeploys(c *gin.Context) {
 	list, err := service.LlmopsService.GetDeploys()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -42,7 +43,7 @@ func (a *LlmopsApi) SaveDeployPlan(c *gin.Context) {
 	}
 	d, err := service.LlmopsService.SaveDeployPlan(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(d, "保存成功", c)
@@ -64,7 +65,7 @@ func (a *LlmopsApi) ExecuteDeploy(c *gin.Context) {
 	}
 	d, err := service.LlmopsService.ExecuteDeploy(req.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(d, "部署完成", c)
@@ -86,7 +87,7 @@ func (a *LlmopsApi) DestroyDeploy(c *gin.Context) {
 	}
 	d, err := service.LlmopsService.DestroyDeploy(req.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(d, "销毁完成", c)
@@ -106,7 +107,7 @@ func (a *LlmopsApi) DeleteDeploy(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteDeploy(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

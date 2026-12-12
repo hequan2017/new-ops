@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetConnectors 连接器列表
@@ -19,7 +20,7 @@ import (
 func (a *LlmopsApi) GetConnectors(c *gin.Context) {
 	list, err := service.LlmopsService.GetConnectors()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -82,7 +83,7 @@ func (a *LlmopsApi) DeleteConnector(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteConnector(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

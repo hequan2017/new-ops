@@ -254,7 +254,7 @@ func (s *LlmopsServiceStruct) DeleteKnowledge(id uint) error {
 	if err != nil {
 		return codeErr(ErrCodeKbNotFound, "知识库不存在")
 	}
-	return s.dbh().Transaction(func(tx *gorm.DB) error {
+	err = s.dbh().Transaction(func(tx *gorm.DB) error {
 		if err := s.repo.DeleteKnowledge(tx, kb); err != nil {
 			return errx.Wrap(ErrCodeLlmopsStore, "删除知识库失败", err)
 		}
@@ -263,6 +263,14 @@ func (s *LlmopsServiceStruct) DeleteKnowledge(id uint) error {
 		}
 		return nil
 	})
+	if err != nil {
+		// 事务内已带码的错误保持原码上抛；开启 / 提交阶段的裸错误补存储码
+		if errx.CodeOf(err) != 0 {
+			return err
+		}
+		return errx.Wrap(ErrCodeLlmopsStore, "删除知识库失败", err)
+	}
+	return nil
 }
 
 // IngestDocument 文档入库：来源资产(rawText)或内联文本，原文留档为 doc 行

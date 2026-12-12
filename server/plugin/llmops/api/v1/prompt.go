@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetPrompts 模板列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetPrompts(c *gin.Context) {
 	list, err := service.LlmopsService.GetPrompts()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -42,7 +43,7 @@ func (a *LlmopsApi) SavePrompt(c *gin.Context) {
 	}
 	tpl, err := service.LlmopsService.SavePrompt(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(tpl, "保存成功", c)
@@ -62,7 +63,7 @@ func (a *LlmopsApi) DeletePrompt(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeletePrompt(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -83,7 +84,7 @@ func (a *LlmopsApi) GetPromptVersions(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetPromptVersions(uint(templateId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -105,7 +106,7 @@ func (a *LlmopsApi) RenderPrompt(c *gin.Context) {
 	}
 	rendered, usedVars, err := service.LlmopsService.RenderPrompt(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"rendered": rendered, "vars": usedVars}, "渲染完成", c)
@@ -127,7 +128,7 @@ func (a *LlmopsApi) OptimizePrompts(c *gin.Context) {
 	}
 	results, err := service.LlmopsService.OptimizePrompts(in.Items, in.ModelId)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(results, "优化完成", c)
@@ -143,7 +144,7 @@ func (a *LlmopsApi) OptimizePrompts(c *gin.Context) {
 func (a *LlmopsApi) GetPromptAssets(c *gin.Context) {
 	list, err := service.LlmopsService.GetPromptAssets(c.Query("kind"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -165,7 +166,7 @@ func (a *LlmopsApi) SavePromptAsset(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.SavePromptAsset(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "保存成功", c)
@@ -185,7 +186,7 @@ func (a *LlmopsApi) DeletePromptAsset(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeletePromptAsset(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetAgents 智能体列表
@@ -19,7 +20,7 @@ import (
 func (a *LlmopsApi) GetAgents(c *gin.Context) {
 	list, err := service.LlmopsService.GetAgents()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -41,7 +42,7 @@ func (a *LlmopsApi) SaveAgent(c *gin.Context) {
 	}
 	ag, err := service.LlmopsService.SaveAgent(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(ag, "保存成功", c)
@@ -63,7 +64,7 @@ func (a *LlmopsApi) SetAgentStage(c *gin.Context) {
 	}
 	ag, err := service.LlmopsService.SetAgentStage(in.ID, in.Stage)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(ag, "流转成功", c)
@@ -85,7 +86,7 @@ func (a *LlmopsApi) PublishAgent(c *gin.Context) {
 	}
 	ver, err := service.LlmopsService.PublishAgent(in.ID, in.Remark)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(ver, "发布成功", c)
@@ -106,7 +107,7 @@ func (a *LlmopsApi) GetAgentVersions(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetAgentVersions(uint(agentId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -126,7 +127,7 @@ func (a *LlmopsApi) DeleteAgent(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteAgent(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -148,7 +149,7 @@ func (a *LlmopsApi) CreateAgentSession(c *gin.Context) {
 	}
 	sess, err := service.LlmopsService.CreateSession(in.AgentId, in.UserKey, in.Title)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(sess, "创建成功", c)
@@ -169,7 +170,7 @@ func (a *LlmopsApi) GetAgentMessages(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetSessionMessages(uint(sessionId), 50)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -213,7 +214,7 @@ func (a *LlmopsApi) SaveAgentMemory(c *gin.Context) {
 	}
 	m, err := service.LlmopsService.SaveMemory(in.AgentId, in.UserKey, in.Content, in.Source)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(m, "保存成功", c)
@@ -235,7 +236,7 @@ func (a *LlmopsApi) ListAgentMemories(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.ListMemories(uint(agentId), c.Query("userKey"), 50)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -255,7 +256,7 @@ func (a *LlmopsApi) DeleteAgentMemory(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteMemory(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -277,7 +278,7 @@ func (a *LlmopsApi) InjectAgentMemories(c *gin.Context) {
 	}
 	ctxText, err := service.LlmopsService.InjectMemories(in.AgentId, in.UserKey, in.Query, in.TopK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"context": ctxText}, "获取成功", c)
@@ -369,7 +370,7 @@ func (a *LlmopsApi) ListAgentSessions(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.ListAgentSessions(uint(agentId), c.Query("userKey"), page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -391,7 +392,7 @@ func (a *LlmopsApi) RollbackAgent(c *gin.Context) {
 	}
 	ag, err := service.LlmopsService.RollbackAgent(in.AgentId, in.Version)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(ag, "回滚成功", c)
@@ -414,7 +415,7 @@ func (a *LlmopsApi) GetAgentCallStats(c *gin.Context) {
 	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "24"))
 	stat, err := service.LlmopsService.GetAgentCallStats(uint(agentId), hours)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(stat, "获取成功", c)
@@ -437,7 +438,7 @@ func (a *LlmopsApi) GetAgentMonitor(c *gin.Context) {
 	hours, _ := strconv.Atoi(c.DefaultQuery("hours", "24"))
 	view, err := service.LlmopsService.GetAgentMonitor(uint(agentId), hours)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(view, "获取成功", c)
@@ -464,7 +465,7 @@ func (a *LlmopsApi) GetAgentAbnormalSessions(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.GetAgentAbnormalSessions(uint(agentId), hours, page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)

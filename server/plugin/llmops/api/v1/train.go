@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetTrainJobs 训练任务列表
@@ -25,7 +26,7 @@ func (a *LlmopsApi) GetTrainJobs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 	list, total, err := service.LlmopsService.GetTrainJobs(page, pageSize, c.Query("type"), c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -47,7 +48,7 @@ func (a *LlmopsApi) SaveTrainJob(c *gin.Context) {
 	}
 	job, err := service.LlmopsService.SaveTrainJob(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(job, "保存成功", c)
@@ -69,7 +70,7 @@ func (a *LlmopsApi) TransitionTrainJob(c *gin.Context) {
 	}
 	job, err := service.LlmopsService.TransitionTrainJob(in.ID, in.To, in.Reason)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(job, "流转成功", c)
@@ -89,7 +90,7 @@ func (a *LlmopsApi) DeleteTrainJob(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteTrainJob(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -111,7 +112,7 @@ func (a *LlmopsApi) DryRunTrain(c *gin.Context) {
 	}
 	job, err := service.LlmopsService.RunTrainDryRun(req.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(job, "渲染完成", c)
@@ -133,7 +134,7 @@ func (a *LlmopsApi) StartTrainJob(c *gin.Context) {
 	}
 	job, err := service.LlmopsService.StartTrainJob(req.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(job, "已启动", c)
@@ -155,7 +156,7 @@ func (a *LlmopsApi) StopTrainJob(c *gin.Context) {
 	}
 	job, err := service.LlmopsService.StopTrainJob(in.ID, in.Reason)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(job, "已停止", c)
@@ -176,7 +177,7 @@ func (a *LlmopsApi) GetTrainJobLog(c *gin.Context) {
 	}
 	logText, status, err := service.LlmopsService.GetTrainJobLog(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"log": logText, "status": status}, "获取成功", c)
@@ -197,7 +198,7 @@ func (a *LlmopsApi) GetTrainEstimate(c *gin.Context) {
 	}
 	est, err := service.LlmopsService.GetTrainEstimate(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(est, "估算完成", c)

@@ -61,7 +61,10 @@ func (s *LlmopsServiceStruct) SaveGraphNode(n *model.LlmopsGraphNode) error {
 		}
 		return nil
 	}
-	return s.repo.CreateGraphNode(s.dbh(), n)
+	if err := s.repo.CreateGraphNode(s.dbh(), n); err != nil {
+		return errx.Wrap(ErrCodeLlmopsStore, "创建图谱节点失败", err)
+	}
+	return nil
 }
 
 // GetGraphNodes 库内节点列表
@@ -75,7 +78,7 @@ func (s *LlmopsServiceStruct) GetGraphNodes(kbId uint) ([]model.LlmopsGraphNode,
 
 // DeleteGraphNode 删除节点（级联删关联边）
 func (s *LlmopsServiceStruct) DeleteGraphNode(id uint) error {
-	return s.dbh().Transaction(func(tx *gorm.DB) error {
+	err := s.dbh().Transaction(func(tx *gorm.DB) error {
 		n, err := s.repo.FindGraphNodeByID(tx, id)
 		if err != nil {
 			return codeErr(ErrCodeGpNodeMiss, "节点不存在")
@@ -88,6 +91,14 @@ func (s *LlmopsServiceStruct) DeleteGraphNode(id uint) error {
 		}
 		return nil
 	})
+	if err != nil {
+		// 事务内已带码的错误保持原码上抛；开启 / 提交阶段的裸错误补存储码
+		if errx.CodeOf(err) != 0 {
+			return err
+		}
+		return errx.Wrap(ErrCodeLlmopsStore, "删除图谱节点失败", err)
+	}
+	return nil
 }
 
 // SaveGraphEdge 新建边（起终点须存在且同库）

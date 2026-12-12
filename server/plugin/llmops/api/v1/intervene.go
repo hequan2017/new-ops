@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // TakeOverSession 人工接管
@@ -27,7 +28,7 @@ func (a *LlmopsApi) TakeOverSession(c *gin.Context) {
 	}
 	sess, err := service.LlmopsService.TakeOverSession(in.SessionId, in.Operator)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(sess, "接管成功", c)
@@ -49,7 +50,7 @@ func (a *LlmopsApi) ReleaseSession(c *gin.Context) {
 	}
 	sess, err := service.LlmopsService.ReleaseSession(req.ID)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(sess, "已解除", c)
@@ -64,7 +65,7 @@ func (a *LlmopsApi) ReleaseSession(c *gin.Context) {
 func (a *LlmopsApi) GetSensitiveWords(c *gin.Context) {
 	list, err := service.LlmopsService.ListSensitiveWords()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -86,7 +87,7 @@ func (a *LlmopsApi) SaveSensitiveWord(c *gin.Context) {
 	}
 	w, err := service.LlmopsService.SaveSensitiveWord(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(w, "保存成功", c)
@@ -106,7 +107,7 @@ func (a *LlmopsApi) DeleteSensitiveWord(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteSensitiveWord(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

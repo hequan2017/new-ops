@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetAgentEvals 智能体评测列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetAgentEvals(c *gin.Context) {
 	list, err := service.LlmopsService.GetAgentEvals()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -42,7 +43,7 @@ func (a *LlmopsApi) SaveAgentEval(c *gin.Context) {
 	}
 	ev, err := service.LlmopsService.SaveAgentEval(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(ev, "保存成功", c)
@@ -85,7 +86,7 @@ func (a *LlmopsApi) GetAgentEvalResults(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetAgentEvalResults(uint(evalId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetDashboard 数据看板
@@ -17,7 +18,7 @@ import (
 func (a *LlmopsApi) GetDashboard(c *gin.Context) {
 	st, err := service.LlmopsService.GetDashboard()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(st, "获取成功", c)
@@ -33,7 +34,7 @@ func (a *LlmopsApi) GetDashboard(c *gin.Context) {
 func (a *LlmopsApi) GetQuotas(c *gin.Context) {
 	list, err := service.LlmopsService.GetQuotas(c.Query("scope"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -55,7 +56,7 @@ func (a *LlmopsApi) SetQuota(c *gin.Context) {
 	}
 	q, err := service.LlmopsService.SetQuota(in.Scope, in.ScopeKey, in.DailyTokenLimit, in.DailyCallLimit)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(q, "设置成功", c)
@@ -76,7 +77,7 @@ func (a *LlmopsApi) ConsumeQuota(c *gin.Context) {
 	}
 	q, err := service.LlmopsService.ConsumeQuota(in.Scope, in.ScopeKey, in.Tokens, in.Calls)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(q, "扣减成功", c)

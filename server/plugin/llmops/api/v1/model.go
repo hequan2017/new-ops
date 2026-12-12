@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetModels 模型注册列表
@@ -20,7 +21,7 @@ import (
 func (a *LlmopsApi) GetModels(c *gin.Context) {
 	list, err := service.LlmopsService.GetModels()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -62,7 +63,7 @@ func (a *LlmopsApi) DeleteModel(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteModel(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -107,7 +108,7 @@ func (a *LlmopsApi) GetModelCallLogs(c *gin.Context) {
 	modelId, _ := strconv.ParseUint(c.Query("modelId"), 10, 64)
 	list, total, err := service.LlmopsService.GetModelCallLogs(page, pageSize, uint(modelId), c.Query("ok"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -124,7 +125,7 @@ func (a *LlmopsApi) GetModelCallLogs(c *gin.Context) {
 func (a *LlmopsApi) SelectModel(c *gin.Context) {
 	m, err := service.LlmopsService.SelectModel(c.Query("capability"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(m, "获取成功", c)
@@ -142,7 +143,7 @@ func (a *LlmopsApi) ExportModelCallLogs(c *gin.Context) {
 	modelId, _ := strconv.ParseUint(c.Query("modelId"), 10, 64)
 	csvText, err := service.LlmopsService.ExportModelCallLogs(uint(modelId), c.Query("ok"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(csvText, "导出成功", c)

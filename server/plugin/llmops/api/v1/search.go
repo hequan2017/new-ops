@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/model"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // IndexVectorDoc 向量索引
@@ -49,7 +50,7 @@ func (a *LlmopsApi) SearchVector(c *gin.Context) {
 	}
 	hits, source, err := service.LlmopsService.SearchVector(in.KbId, in.Query, in.TopK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hits": hits, "source": source}, "检索完成", c)
@@ -93,7 +94,7 @@ func (a *LlmopsApi) SearchFulltext(c *gin.Context) {
 	}
 	hits, err := service.LlmopsService.SearchFulltext(in.KbId, in.Query, in.TopK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hits": hits}, "检索完成", c)
@@ -115,7 +116,7 @@ func (a *LlmopsApi) SearchQa(c *gin.Context) {
 	}
 	hits, err := service.LlmopsService.SearchQa(in.KbId, in.Query, in.TopK, in.MinScore)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hits": hits}, "检索完成", c)
@@ -136,7 +137,7 @@ func (a *LlmopsApi) SaveGraphNode(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.SaveGraphNode(&n); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(n, "保存成功", c)
@@ -157,7 +158,7 @@ func (a *LlmopsApi) GetGraphNodes(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetGraphNodes(uint(kbId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -177,7 +178,7 @@ func (a *LlmopsApi) DeleteGraphNode(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteGraphNode(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -198,7 +199,7 @@ func (a *LlmopsApi) SaveGraphEdge(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.SaveGraphEdge(&e); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(e, "保存成功", c)
@@ -219,7 +220,7 @@ func (a *LlmopsApi) GetGraphEdges(c *gin.Context) {
 	}
 	list, err := service.LlmopsService.GetGraphEdges(uint(kbId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -239,7 +240,7 @@ func (a *LlmopsApi) DeleteGraphEdge(c *gin.Context) {
 		return
 	}
 	if err := service.LlmopsService.DeleteGraphEdge(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -261,7 +262,7 @@ func (a *LlmopsApi) GraphMultiHopQuery(c *gin.Context) {
 	}
 	paths, err := service.LlmopsService.GraphMultiHopQuery(in.KbId, in.StartNodeId, in.MaxHops, in.Relation)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"paths": paths}, "推理完成", c)
@@ -306,7 +307,7 @@ func (a *LlmopsApi) GetDocSummary(c *gin.Context) {
 	}
 	task, err := service.LlmopsService.GetDocSummary(uint(kbId), uint(docId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(task, "获取成功", c)
@@ -328,7 +329,7 @@ func (a *LlmopsApi) SearchSummaries(c *gin.Context) {
 	}
 	hits, err := service.LlmopsService.SearchSummaries(in.KbId, in.Query, in.TopK)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hits": hits}, "检索完成", c)
@@ -350,7 +351,7 @@ func (a *LlmopsApi) UnifiedSearch(c *gin.Context) {
 	}
 	hits, report, err := service.LlmopsService.UnifiedSearch(&in)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"hits": hits, "report": report}, "检索完成", c)
@@ -369,7 +370,7 @@ func (a *LlmopsApi) GetSearchLogs(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	list, total, err := service.LlmopsService.GetSearchLogs(page, pageSize)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"list": list, "total": total}, "获取成功", c)
@@ -392,7 +393,7 @@ func (a *LlmopsApi) DetectDocDuplicate(c *gin.Context) {
 	}
 	hits, err := service.LlmopsService.DetectDocDuplicate(uint(kbId), uint(docId))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(hits, "检测完成", c)

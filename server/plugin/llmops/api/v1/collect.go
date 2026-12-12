@@ -8,6 +8,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/llmops/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // ImportQaMaxBytes 问答对文件上传上限（10MB）
@@ -44,7 +45,7 @@ func (a *LlmopsApi) ImportDoc(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.ImportDoc(fh, c.PostForm("name"), c.PostForm("tags"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "采集成功", c)
@@ -67,7 +68,7 @@ func (a *LlmopsApi) ImportWeb(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.ImportWebPage(req.URL, req.Name, req.Tags)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "采集成功", c)
@@ -107,7 +108,7 @@ func (a *LlmopsApi) ImportQa(c *gin.Context) {
 	}
 	asset, imported, skipped, dup, err := service.LlmopsService.ImportQaPairs(c.PostForm("name"), content, c.PostForm("tags"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(gin.H{"asset": asset, "imported": imported, "skipped": skipped, "dup": dup}, "采集成功", c)
@@ -132,7 +133,7 @@ func (a *LlmopsApi) ImportMedia(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.ImportMedia(fh, c.PostForm("name"), c.PostForm("tags"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "编目成功", c)
@@ -194,7 +195,7 @@ func (a *LlmopsApi) ImportSemi(c *gin.Context) {
 	}
 	asset, err := service.LlmopsService.ImportSemiStruct(c.PostForm("name"), content, c.PostForm("tags"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "操作失败")
 		return
 	}
 	response.OkWithDetailed(asset, "编目成功", c)
