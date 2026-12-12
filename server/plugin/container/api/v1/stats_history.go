@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // GetStatsHistory 容器统计历史
@@ -32,7 +33,7 @@ func (a *containerApi) GetStatsHistory(c *gin.Context) {
 	hours, _ := strconv.Atoi(c.Query("hours"))
 	list, err := ctSvc.GetStatsHistory(uint(endpointID), cid, hours)
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询统计历史失败")
 		return
 	}
 	response.OkWithData(list, c)

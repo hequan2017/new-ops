@@ -13,9 +13,12 @@ import (
 
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
+	"gorm.io/gorm"
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
+	"github.com/hequan2017/new-ops/server/plugin/container/repo"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // pullEventsSince 事件拉取窗口上限（防首次接入/长期离线补拉过大）
@@ -78,7 +81,7 @@ func (s *EndpointService) PullEvents(ep *model.DockerEndpoint) {
 					lastAt = occurred
 				}
 				if len(batch) >= 500 {
-					storeEventBatch(ep.ID, batch)
+					storeEventBatch(s.dbh(), ep.ID, batch)
 					batch = batch[:0]
 				}
 			case e := <-errCh:
@@ -95,11 +98,11 @@ func (s *EndpointService) PullEvents(ep *model.DockerEndpoint) {
 				break
 			}
 		}
-		storeEventBatch(ep.ID, batch)
+		storeEventBatch(s.dbh(), ep.ID, batch)
 		if normalEnd {
 			// 正常收尾推水位到 until（超时不推，下轮区间重拉容忍少量重复）
-			global.GVA_DB.Model(&model.DockerEndpoint{}).Where("id = ?", ep.ID).
-				Update("last_event_at", until)
+			// 水位回写失败仅导致下轮重复拉取少量事件（旁路写），不影响本轮已落库事件，保持忽略口径
+			_ = s.repo.UpdateEndpointLastEventAt(s.dbh(), ep.ID, until)
 		}
 	}()
 	<-done
@@ -115,20 +118,20 @@ func container_events_options(since, until time.Time) events.ListOptions {
 	}
 }
 
-// storeEventBatch 批量落库
-func storeEventBatch(endpointID uint, batch []model.DockerEventLog) {
+// storeEventBatch 批量落库（事件落库是巡检旁路写：失败仅记日志，不中断事件流与巡检，保持忽略口径）
+func storeEventBatch(db *gorm.DB, endpointID uint, batch []model.DockerEventLog) {
 	if len(batch) == 0 {
 		return
 	}
-	if err := global.GVA_DB.Create(&batch).Error; err != nil {
+	if err := (repo.Repo{}).CreateEventLogs(db, batch); err != nil {
 		global.GVA_LOG.Error("容器事件批量落库失败: " + err.Error())
 	}
 }
 
 // pruneEventLogs 清理过期事件（保留 7 天）
 func (s *EndpointService) pruneEventLogs() {
-	global.GVA_DB.Where("occurred_at < ?", time.Now().Add(-eventRetention)).
-		Delete(&model.DockerEventLog{})
+	// 过期事件清理失败仅多留一批过期日志（旁路清理，下轮巡检顺带重试），保持忽略口径
+	_ = s.repo.DeleteEventLogsBefore(s.dbh(), time.Now().Add(-eventRetention))
 }
 
 // shortID 容器 ID 截断 12 位展示
@@ -141,13 +144,9 @@ func shortID(id string) string {
 
 // GetEventList 接入点事件列表（倒序，默认 200 条）
 func (s *EndpointService) GetEventList(endpointID uint, action string) (list []model.DockerEventLog, err error) {
-	db := global.GVA_DB.Model(&model.DockerEventLog{})
-	if endpointID > 0 {
-		db = db.Where("endpoint_id = ?", endpointID)
+	list, err = s.repo.EventLogList(s.dbh(), endpointID, action)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询容器事件失败", err)
 	}
-	if action != "" {
-		db = db.Where("action = ?", action)
-	}
-	err = db.Order("occurred_at DESC").Limit(200).Find(&list).Error
-	return list, err
+	return list, nil
 }

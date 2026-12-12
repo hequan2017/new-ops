@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/container/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -64,7 +65,7 @@ func (a *containerApi) CreateComposeProject(c *gin.Context) {
 func (a *containerApi) GetComposeProjectList(c *gin.Context) {
 	list, err := service.Service.Compose.GetComposeProjectList(c.Query("keyword"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询 compose 项目列表失败")
 		return
 	}
 	response.OkWithData(list, c)
@@ -86,7 +87,7 @@ func (a *containerApi) GetComposeProjectDetail(c *gin.Context) {
 	}
 	d, err := service.Service.Compose.GetComposeProjectDetail(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询 compose 项目详情失败")
 		return
 	}
 	response.OkWithData(d, c)
@@ -174,7 +175,7 @@ func (a *containerApi) DeleteComposeProject(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Compose.DeleteComposeProject(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除 compose 项目失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)

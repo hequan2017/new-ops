@@ -16,6 +16,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
@@ -33,7 +34,7 @@ const composeContentLimit = 512 * 1024
 var composeProjectNameReg = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // composeService Compose 编排服务
-type ComposeService struct{}
+type ComposeService struct{ serviceBase }
 
 // validateComposeProject 项目创建校验（纯逻辑，可单测）
 func validateComposeProject(name, content string) error {
@@ -119,8 +120,8 @@ func (s *ComposeService) runCompose(ep *model.DockerEndpoint, project, args stri
 // projectContent 取项目 compose 内容（不存在/为空报错——原查库失败静默返回空串，
 // 空文件交给 docker compose 执行得到误导性报错而非"项目不存在"）
 func (s *ComposeService) projectContent(project string) (string, error) {
-	var p model.DockerComposeProject
-	if err := global.GVA_DB.Where("name = ?", project).First(&p).Error; err != nil {
+	p, err := s.repo.FindComposeProjectByName(s.dbh(), project)
+	if err != nil {
 		return "", newCtErr(ErrCodeComposeFileEmpty, "compose 项目不存在: "+project)
 	}
 	if strings.TrimSpace(p.Content) == "" {
@@ -203,18 +204,18 @@ type ComposeServiceItem struct {
 
 // ComposePS 执行 ps 并回写项目状态（running 计数>0 运行中；=0 已停止；介于其间部分运行）
 func (s *ComposeService) ComposePS(projectID uint) ([]ComposeServiceItem, error) {
-	var p model.DockerComposeProject
-	if err := global.GVA_DB.First(&p, projectID).Error; err != nil {
+	p, err := s.repo.FindComposeProject(s.dbh(), projectID)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, newCtErr(ErrCodeEpNotFound, "compose 项目不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCtStore, "查询 compose 项目失败", err)
 	}
-	var ep model.DockerEndpoint
-	if err := global.GVA_DB.First(&ep, p.EndpointID).Error; err != nil {
+	ep, err := s.repo.FindEndpoint(s.dbh(), p.EndpointID)
+	if err != nil {
 		return nil, newCtErr(ErrCodeEpNotFound, "接入点不存在")
 	}
-	out, err := s.runCompose(&ep, p.Name, "ps --format json", 30*time.Second)
+	out, err := s.runCompose(ep, p.Name, "ps --format json", 30*time.Second)
 	if err != nil && out == "" {
 		return nil, err
 	}
@@ -232,9 +233,11 @@ func (s *ComposeService) ComposePS(projectID uint) ([]ComposeServiceItem, error)
 		status = model.ComposeStatusPartial
 	}
 	now := time.Now()
-	global.GVA_DB.Model(&p).Updates(map[string]any{"status": status, "last_op_at": &now})
+	// 旁路回写：ps 状态/时间为尽力而为，失败不中断 ps 结果返回
+	_ = s.repo.UpdateComposeProjectColumns(s.dbh(), p, map[string]any{"status": status, "last_op_at": &now})
 	if b, jerr := json.Marshal(items); jerr == nil {
-		global.GVA_DB.Model(&p).Update("services", string(b))
+		// 旁路回写：最近 ps 服务列表仅用于详情展示，失败不中断
+		_ = s.repo.UpdateComposeProjectColumns(s.dbh(), p, map[string]any{"services": string(b)})
 	}
 	return items, nil
 }
@@ -326,13 +329,15 @@ func (s *ComposeService) CreateComposeProject(name string, endpointID uint, cont
 	if err := validateComposeProject(name, content); err != nil {
 		return nil, err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.DockerComposeProject{}).Where("name = ?", name).Count(&count)
+	count, err := s.repo.CountComposeProjectByName(s.dbh(), name)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询 compose 项目重名失败", err)
+	}
 	if count > 0 {
 		return nil, newCtErr(ErrCodeEpDuplicate, fmt.Sprintf("compose 项目已存在: %s", name))
 	}
-	var ep model.DockerEndpoint
-	if err := global.GVA_DB.First(&ep, endpointID).Error; err != nil {
+	ep, err := s.repo.FindEndpoint(s.dbh(), endpointID)
+	if err != nil {
 		return nil, newCtErr(ErrCodeEpNotFound, "接入点不存在")
 	}
 	if err := s.validateComposeFile(content); err != nil {
@@ -342,10 +347,10 @@ func (s *ComposeService) CreateComposeProject(name string, endpointID uint, cont
 		Name: name, EndpointID: endpointID, Content: content,
 		Status: model.ComposeStatusUnknown, CreatedBy: createdBy, Notes: notes,
 	}
-	if err := global.GVA_DB.Create(p).Error; err != nil {
-		return nil, err
+	if err := s.repo.CreateComposeProject(s.dbh(), p); err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "创建 compose 项目失败", err)
 	}
-	if _, err := s.runCompose(&ep, name, "up -d --remove-orphans", 180*time.Second); err != nil {
+	if _, err := s.runCompose(ep, name, "up -d --remove-orphans", 180*time.Second); err != nil {
 		return p, err // 项目已落库，up 失败信息随错误返回（前端提示查看状态）
 	}
 	_, _ = s.ComposePS(p.ID)
@@ -354,15 +359,15 @@ func (s *ComposeService) CreateComposeProject(name string, endpointID uint, cont
 
 // ComposeAction up/down/restart（down 后状态回写已停止）
 func (s *ComposeService) ComposeAction(projectID uint, action string) (string, error) {
-	var p model.DockerComposeProject
-	if err := global.GVA_DB.First(&p, projectID).Error; err != nil {
+	p, err := s.repo.FindComposeProject(s.dbh(), projectID)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return "", newCtErr(ErrCodeEpNotFound, "compose 项目不存在")
 		}
-		return "", err
+		return "", errx.Wrap(ErrCodeCtStore, "查询 compose 项目失败", err)
 	}
-	var ep model.DockerEndpoint
-	if err := global.GVA_DB.First(&ep, p.EndpointID).Error; err != nil {
+	ep, err := s.repo.FindEndpoint(s.dbh(), p.EndpointID)
+	if err != nil {
 		return "", newCtErr(ErrCodeEpNotFound, "接入点不存在")
 	}
 	var args string
@@ -377,11 +382,13 @@ func (s *ComposeService) ComposeAction(projectID uint, action string) (string, e
 	default:
 		return "", newCtErr(ErrCodeEpAddrInvalid, fmt.Sprintf("未知 compose 动作: %s", action))
 	}
-	out, err := s.runCompose(&ep, p.Name, args, timeout)
+	out, err := s.runCompose(ep, p.Name, args, timeout)
 	now := time.Now()
-	global.GVA_DB.Model(&p).Updates(map[string]any{"last_op_at": &now})
+	// 旁路回写：last_op_at 留痕为尽力而为，失败不中断动作结果返回
+	_ = s.repo.UpdateComposeProjectColumns(s.dbh(), p, map[string]any{"last_op_at": &now})
 	if action == "down" {
-		global.GVA_DB.Model(&p).Update("status", model.ComposeStatusDown)
+		// 旁路回写：down 后状态置已停止，失败不中断
+		_ = s.repo.UpdateComposeProjectColumns(s.dbh(), p, map[string]any{"status": model.ComposeStatusDown})
 	} else if err == nil {
 		_, _ = s.ComposePS(p.ID)
 	}
@@ -405,39 +412,39 @@ func (s *ComposeService) UpdateComposeProject(projectID uint, content string) er
 	if err := s.validateComposeFile(content); err != nil {
 		return err
 	}
-	return global.GVA_DB.Model(&model.DockerComposeProject{}).Where("id = ?", projectID).Update("content", content).Error
+	if err := s.repo.UpdateComposeProjectContent(s.dbh(), projectID, content); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "更新 compose 项目失败", err)
+	}
+	return nil
 }
 
 // DeleteComposeProject down 后删除项目登记
 func (s *ComposeService) DeleteComposeProject(projectID uint) error {
-	var p model.DockerComposeProject
-	if err := global.GVA_DB.First(&p, projectID).Error; err != nil {
+	p, err := s.repo.FindComposeProject(s.dbh(), projectID)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return newCtErr(ErrCodeEpNotFound, "compose 项目不存在")
 		}
-		return err
+		return errx.Wrap(ErrCodeCtStore, "查询 compose 项目失败", err)
 	}
-	var ep model.DockerEndpoint
-	if err := global.GVA_DB.First(&ep, p.EndpointID).Error; err == nil {
-		_, _ = s.runCompose(&ep, p.Name, "down --remove-orphans", 120*time.Second)
+	if ep, ferr := s.repo.FindEndpoint(s.dbh(), p.EndpointID); ferr == nil {
+		_, _ = s.runCompose(ep, p.Name, "down --remove-orphans", 120*time.Second)
 	}
-	return global.GVA_DB.Delete(&model.DockerComposeProject{}, projectID).Error
+	if err := s.repo.DeleteComposeProject(s.dbh(), projectID); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "删除 compose 项目失败", err)
+	}
+	return nil
 }
 
 // GetComposeProjectList 项目列表（含最近 ps 摘要）
 func (s *ComposeService) GetComposeProjectList(keyword string) ([]map[string]any, error) {
-	db := global.GVA_DB.Model(&model.DockerComposeProject{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR notes LIKE ?", kw, kw)
-	}
-	var list []model.DockerComposeProject
-	if err := db.Order("id DESC").Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.ComposeProjectList(s.dbh(), keyword)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询 compose 项目列表失败", err)
 	}
 	epNames := map[uint]string{}
-	var eps []model.DockerEndpoint
-	global.GVA_DB.Find(&eps)
+	// 尽力而为取接入点名：仅用于列表展示拼装，失败退化为空名，不中断列表返回
+	eps, _ := s.repo.EndpointList(s.dbh())
 	for _, e := range eps {
 		epNames[e.ID] = e.Name
 	}
@@ -455,12 +462,12 @@ func (s *ComposeService) GetComposeProjectList(keyword string) ([]map[string]any
 
 // GetComposeProjectDetail 详情（内容 + 最近 ps）
 func (s *ComposeService) GetComposeProjectDetail(projectID uint) (map[string]any, error) {
-	var p model.DockerComposeProject
-	if err := global.GVA_DB.First(&p, projectID).Error; err != nil {
+	p, err := s.repo.FindComposeProject(s.dbh(), projectID)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, newCtErr(ErrCodeEpNotFound, "compose 项目不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCtStore, "查询 compose 项目失败", err)
 	}
 	items := []ComposeServiceItem{}
 	if p.Services != "" {

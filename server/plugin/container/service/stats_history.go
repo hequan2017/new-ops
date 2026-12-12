@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 const (
@@ -36,8 +36,8 @@ func (s *EndpointService) StartStatsLoop(ctx context.Context) {
 
 // CollectStatsAll 一轮全量采样：在线接入点 → 运行中容器（并发 5）
 func (s *EndpointService) CollectStatsAll() {
-	var eps []model.DockerEndpoint
-	if err := global.GVA_DB.Find(&eps).Error; err != nil {
+	eps, err := s.repo.EndpointList(s.dbh())
+	if err != nil {
 		return
 	}
 	sem := make(chan struct{}, 3)
@@ -56,7 +56,8 @@ func (s *EndpointService) CollectStatsAll() {
 	}
 	wg.Wait()
 	cutoff := time.Now().AddDate(0, 0, -statsRetentionDays)
-	global.GVA_DB.Where("created_at < ?", cutoff).Delete(&model.DockerStatsSample{})
+	// 过期采样清理失败仅多留一批过期点（旁路清理，下轮采样顺带重试），不中断采样流程，保持忽略口径
+	_ = s.repo.DeleteStatsSamplesBefore(s.dbh(), cutoff)
 }
 
 // collectEndpointStats 单接入点采样
@@ -80,7 +81,8 @@ func (s *EndpointService) collectEndpointStats(ep *model.DockerEndpoint) {
 			if err != nil || st == nil {
 				return
 			}
-			global.GVA_DB.Create(&model.DockerStatsSample{
+			// 单容器采样点落库失败仅丢这一个点（旁路写，下轮采样补上），不中断本轮其余采样，保持忽略口径
+			_ = s.repo.CreateStatsSample(s.dbh(), &model.DockerStatsSample{
 				EndpointID:  ep.ID,
 				ContainerID: cv.ID,
 				Name:        containerDisplayName(cv.Names),
@@ -111,12 +113,9 @@ func (s *EndpointService) GetStatsHistory(endpointID uint, containerID string, h
 		hours = 24
 	}
 	since := time.Now().Add(-time.Duration(hours) * time.Hour)
-	var list []model.DockerStatsSample
-	err := global.GVA_DB.
-		Where("endpoint_id = ? AND container_id = ? AND created_at > ?", endpointID, containerID, since).
-		Order("created_at DESC").Limit(statsHistoryCap).Find(&list).Error
+	list, err := s.repo.StatsSampleList(s.dbh(), endpointID, containerID, since, statsHistoryCap)
 	if err != nil {
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCtStore, "查询统计历史失败", err)
 	}
 	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
 		list[i], list[j] = list[j], list[i]

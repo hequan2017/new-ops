@@ -9,6 +9,7 @@ import (
 
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/container/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // ListContainers 容器列表
@@ -102,7 +103,7 @@ func (a *containerApi) GetEventList(c *gin.Context) {
 	endpointID, _ := strconv.ParseUint(c.Query("endpointId"), 10, 64)
 	list, err := ctSvc.GetEventList(uint(endpointID), c.Query("action"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询容器事件失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

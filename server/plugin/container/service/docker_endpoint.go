@@ -13,31 +13,33 @@ import (
 	"time"
 
 	"github.com/docker/docker/client"
-	"github.com/hequan2017/new-ops/server/global"
 	agentSvc "github.com/hequan2017/new-ops/server/plugin/agent/service"
 	assetModel "github.com/hequan2017/new-ops/server/plugin/asset/model"
 	assetSvc "github.com/hequan2017/new-ops/server/plugin/asset/service"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"gorm.io/gorm"
 )
 
 // container 插件错误码段：1400-1499
 const (
-	ErrCodeEpNameRequired       = 1401
-	ErrCodeEpDuplicate          = 1402
-	ErrCodeEpAddrInvalid        = 1403
-	ErrCodeEpNotFound           = 1404
-	ErrCodeEpTLSInvalid         = 1405
-	ErrCodeEpConnectFailed      = 1406
-	ErrCodeEpAgentAssetRequired = 1412
-	ErrCodeEpAgentUnsupported   = 1413
+	ErrCodeEpNameRequired  = 1401
+	ErrCodeEpDuplicate     = 1402
+	ErrCodeEpAddrInvalid   = 1403
+	ErrCodeEpNotFound      = 1404
+	ErrCodeEpTLSInvalid    = 1405
+	ErrCodeEpConnectFailed = 1406
+	// 接入点 agent 模式两码原为 1412/1413，与应用模板两码（app_template.go，先定义）重复；
+	// 让位到段内空号。此前错误码从未到达 HTTP 响应（api 一律回 7），前后端均无对具体数字的引用，重排无影响
+	ErrCodeEpAgentAssetRequired = 1414
+	ErrCodeEpAgentUnsupported   = 1415
 )
 
 // ContainerService 容器管理服务
-type ContainerService struct{}
+type ContainerService struct{ serviceBase }
 
 // EndpointService 接入点服务
-type EndpointService struct{}
+type EndpointService struct{ serviceBase }
 
 // Service 服务聚合出口
 var Service = new(containerSvc)
@@ -47,14 +49,11 @@ type containerSvc struct {
 	Compose  ComposeService
 }
 
-func newCtErr(code int, msg string) error { return &containerError{Code: code, Msg: msg} }
+// containerError 带业务错误码的错误：类型别名为内核 errx.AppError，分段码经 errx.Respond 直达响应 code 字段
+// （既有调用点与 errors.As / 类型断言零改动）
+type containerError = errx.AppError
 
-type containerError struct {
-	Code int
-	Msg  string
-}
-
-func (e *containerError) Error() string { return e.Msg }
+func newCtErr(code int, msg string) error { return errx.New(code, msg) }
 
 // validateEndpoint 接入点校验（纯逻辑，可单测）
 func validateEndpoint(ep *model.DockerEndpoint) error {
@@ -156,13 +155,14 @@ func (s *EndpointService) markStatus(id uint, status, version string) {
 	if version != "" {
 		updates["docker_version"] = version
 	}
-	global.GVA_DB.Model(&model.DockerEndpoint{}).Where("id = ?", id).Updates(updates)
+	// 回写失败仅丢一轮状态展示（旁路写，下轮巡检会再回写），不改变巡检结论，保持忽略口径
+	_ = s.repo.UpdateEndpointColumns(s.dbh(), id, updates)
 }
 
 // CheckAll 30s 合并巡检入口：并发 5 遍历全部接入点（Ping + 事件区间拉取）
 func (s *EndpointService) CheckAll() {
-	var list []model.DockerEndpoint
-	if err := global.GVA_DB.Find(&list).Error; err != nil {
+	list, err := s.repo.EndpointList(s.dbh())
+	if err != nil {
 		return
 	}
 	sem := make(chan struct{}, 5)
@@ -202,13 +202,19 @@ func (s *EndpointService) CreateEndpoint(ep *model.DockerEndpoint) error {
 	if err := validateEndpoint(ep); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.DockerEndpoint{}).Where("name = ?", ep.Name).Count(&count)
+	// 重名计数是重名拦截的依据：查询失败不再被吞掉（会绕过拦截重复落库），改显式返回
+	count, err := s.repo.CountEndpointByName(s.dbh(), ep.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeCtStore, "查询接入点重名失败", err)
+	}
 	if count > 0 {
 		return newCtErr(ErrCodeEpDuplicate, fmt.Sprintf("接入点已存在: %s", ep.Name))
 	}
 	ep.Status = model.EndpointUnknown
-	return global.GVA_DB.Create(ep).Error
+	if err := s.repo.CreateEndpoint(s.dbh(), ep); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "创建接入点失败", err)
+	}
+	return nil
 }
 
 // UpdateEndpoint 更新接入点
@@ -219,44 +225,48 @@ func (s *EndpointService) UpdateEndpoint(ep *model.DockerEndpoint) error {
 	if err := validateEndpoint(ep); err != nil {
 		return err
 	}
-	var count int64
-	global.GVA_DB.Model(&model.DockerEndpoint{}).Where("name = ? AND id <> ?", ep.Name, ep.ID).Count(&count)
+	// 重名计数是重名拦截的依据：查询失败不再被吞掉（会绕过拦截造成重名），改显式返回
+	count, err := s.repo.CountEndpointByNameExclude(s.dbh(), ep.Name, ep.ID)
+	if err != nil {
+		return errx.Wrap(ErrCodeCtStore, "查询接入点重名失败", err)
+	}
 	if count > 0 {
 		return newCtErr(ErrCodeEpDuplicate, fmt.Sprintf("接入点已存在: %s", ep.Name))
 	}
-	return global.GVA_DB.Model(&model.DockerEndpoint{}).Where("id = ?", ep.ID).Updates(map[string]any{
+	if err := s.repo.UpdateEndpointColumns(s.dbh(), ep.ID, map[string]any{
 		"name": ep.Name, "addr": ep.Addr, "tls_credential_id": ep.TLSCredentialID,
 		"via_agent": ep.ViaAgent, "asset_id": ep.AssetID, "notes": ep.Notes,
-	}).Error
+	}); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "更新接入点失败", err)
+	}
+	return nil
 }
 
 // DeleteEndpoint 删除接入点
 func (s *EndpointService) DeleteEndpoint(id uint) error {
-	return global.GVA_DB.Delete(&model.DockerEndpoint{}, id).Error
+	if err := s.repo.DeleteEndpoint(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "删除接入点失败", err)
+	}
+	return nil
 }
 
 // GetEndpointList 接入点列表（keyword/status 过滤）
 func (s *EndpointService) GetEndpointList(keyword, status string) (list []*model.DockerEndpoint, err error) {
-	db := global.GVA_DB.Model(&model.DockerEndpoint{})
-	if keyword != "" {
-		kw := "%" + keyword + "%"
-		db = db.Where("name LIKE ? OR addr LIKE ? OR notes LIKE ?", kw, kw, kw)
+	list, err = s.repo.EndpointFilterList(s.dbh(), keyword, status)
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询接入点列表失败", err)
 	}
-	if status != "" {
-		db = db.Where("status = ?", status)
-	}
-	err = db.Order("id DESC").Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // GetEndpoint 详情
 func (s *EndpointService) GetEndpoint(id uint) (*model.DockerEndpoint, error) {
-	var ep model.DockerEndpoint
-	if err := global.GVA_DB.First(&ep, id).Error; err != nil {
+	ep, err := s.repo.FindEndpoint(s.dbh(), id)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, newCtErr(ErrCodeEpNotFound, "接入点不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCtStore, "查询接入点失败", err)
 	}
-	return &ep, nil
+	return ep, nil
 }

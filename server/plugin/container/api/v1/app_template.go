@@ -8,6 +8,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
 	"github.com/hequan2017/new-ops/server/plugin/container/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 	"github.com/hequan2017/new-ops/server/utils"
 )
 
@@ -21,7 +22,7 @@ import (
 func (a *containerApi) GetAppTemplates(c *gin.Context) {
 	list, err := service.Service.Compose.GetAppTemplates()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询应用模板列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -42,7 +43,7 @@ func (a *containerApi) SaveAppTemplate(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Compose.SaveAppTemplate(&t); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "保存应用模板失败")
 		return
 	}
 	response.OkWithMessage("保存成功", c)
@@ -62,7 +63,7 @@ func (a *containerApi) DeleteAppTemplate(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Compose.DeleteAppTemplate(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除应用模板失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -106,7 +107,7 @@ func (a *containerApi) DeployFromTemplate(c *gin.Context) {
 func (a *containerApi) GetAppInstances(c *gin.Context) {
 	list, err := service.Service.Compose.GetAppInstances()
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询应用实例列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)

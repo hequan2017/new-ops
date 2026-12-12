@@ -9,6 +9,7 @@ import (
 	"github.com/hequan2017/new-ops/server/model/common/response"
 	ctModel "github.com/hequan2017/new-ops/server/plugin/container/model"
 	"github.com/hequan2017/new-ops/server/plugin/container/service"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 var ContainerApi = new(containerApi)
@@ -34,7 +35,7 @@ func (a *containerApi) CreateEndpoint(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Endpoint.CreateEndpoint(&ep); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "创建接入点失败")
 		return
 	}
 	response.OkWithMessage("创建成功", c)
@@ -56,7 +57,7 @@ func (a *containerApi) UpdateEndpoint(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Endpoint.UpdateEndpoint(&ep); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "更新接入点失败")
 		return
 	}
 	response.OkWithMessage("更新成功", c)
@@ -77,7 +78,7 @@ func (a *containerApi) DeleteEndpoint(c *gin.Context) {
 		return
 	}
 	if err := service.Service.Endpoint.DeleteEndpoint(uint(id)); err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "删除接入点失败")
 		return
 	}
 	response.OkWithMessage("删除成功", c)
@@ -95,7 +96,7 @@ func (a *containerApi) DeleteEndpoint(c *gin.Context) {
 func (a *containerApi) GetEndpointList(c *gin.Context) {
 	list, err := service.Service.Endpoint.GetEndpointList(c.Query("keyword"), c.Query("status"))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询接入点列表失败")
 		return
 	}
 	response.OkWithDetailed(list, "获取成功", c)
@@ -117,7 +118,7 @@ func (a *containerApi) CheckEndpoint(c *gin.Context) {
 	}
 	ep, err := service.Service.Endpoint.GetEndpoint(uint(id))
 	if err != nil {
-		response.FailWithMessage(err.Error(), c)
+		errx.Respond(c, err, "查询接入点失败")
 		return
 	}
 	online, version, pingErr := service.Service.Endpoint.PingEndpoint(ep)

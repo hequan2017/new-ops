@@ -12,8 +12,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/hequan2017/new-ops/server/global"
 	"github.com/hequan2017/new-ops/server/plugin/container/model"
+	"github.com/hequan2017/new-ops/server/plugin/plugin-tool/errx"
 )
 
 // 错误码接续 1411（portforward）
@@ -92,9 +92,11 @@ func renderComposeTpl(tpl string, schema []ParamDef, params map[string]string) (
 
 // GetAppTemplates 模板列表
 func (s *ComposeService) GetAppTemplates() ([]model.DockerAppTemplate, error) {
-	var list []model.DockerAppTemplate
-	err := global.GVA_DB.Order("category, id").Find(&list).Error
-	return list, err
+	list, err := s.repo.AppTemplateList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询应用模板列表失败", err)
+	}
+	return list, nil
 }
 
 // SaveAppTemplate 保存模板（schema 校验 + compose 模板非空）
@@ -106,33 +108,44 @@ func (s *ComposeService) SaveAppTemplate(t *model.DockerAppTemplate) error {
 		return newCtErr(ErrCodeTplInvalid, err.Error())
 	}
 	if t.ID > 0 {
-		return global.GVA_DB.Model(&model.DockerAppTemplate{}).Where("id = ?", t.ID).Updates(map[string]any{
+		if err := s.repo.UpdateAppTemplateColumns(s.dbh(), t.ID, map[string]any{
 			"name": t.Name, "category": t.Category, "description": t.Description,
 			"compose_tpl": t.ComposeTpl, "params_schema": t.ParamsSchema, "notes": t.Notes,
-		}).Error
+		}); err != nil {
+			return errx.Wrap(ErrCodeCtStore, "更新应用模板失败", err)
+		}
+		return nil
 	}
-	var count int64
-	global.GVA_DB.Model(&model.DockerAppTemplate{}).Where("name = ?", t.Name).Count(&count)
+	count, err := s.repo.CountAppTemplateByName(s.dbh(), t.Name)
+	if err != nil {
+		return errx.Wrap(ErrCodeCtStore, "查询应用模板重名失败", err)
+	}
 	if count > 0 {
 		return newCtErr(ErrCodeEpDuplicate, "模板名已存在: "+t.Name)
 	}
-	return global.GVA_DB.Create(t).Error
+	if err := s.repo.CreateAppTemplate(s.dbh(), t); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "创建应用模板失败", err)
+	}
+	return nil
 }
 
 // DeleteAppTemplate 删除模板（实例留快照不受影响）
 func (s *ComposeService) DeleteAppTemplate(id uint) error {
-	return global.GVA_DB.Delete(&model.DockerAppTemplate{}, id).Error
+	if err := s.repo.DeleteAppTemplate(s.dbh(), id); err != nil {
+		return errx.Wrap(ErrCodeCtStore, "删除应用模板失败", err)
+	}
+	return nil
 }
 
 // DeployFromTemplate 一键部署：渲染 → 建 compose 项目（校验+up）→ 实例留档
 func (s *ComposeService) DeployFromTemplate(templateID, endpointID uint, projectName string,
 	params map[string]string, operator string) (*model.DockerComposeProject, error) {
-	var tpl model.DockerAppTemplate
-	if err := global.GVA_DB.First(&tpl, templateID).Error; err != nil {
+	tpl, err := s.repo.FindAppTemplate(s.dbh(), templateID)
+	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil, newCtErr(ErrCodeTplNotFound, "应用模板不存在")
 		}
-		return nil, err
+		return nil, errx.Wrap(ErrCodeCtStore, "查询应用模板失败", err)
 	}
 	schema, err := ParseParamsSchema(tpl.ParamsSchema)
 	if err != nil {
@@ -152,34 +165,34 @@ func (s *ComposeService) DeployFromTemplate(templateID, endpointID uint, project
 		ProjectName: projectName, TemplateID: tpl.ID, TemplateName: tpl.Name,
 		EndpointID: endpointID, Params: string(paramsJSON), CreatedBy: operator, DeployedAt: &now,
 	}
-	var exist model.DockerAppInstance
-	if err := global.GVA_DB.Where("project_name = ?", projectName).First(&exist).Error; err == nil {
-		global.GVA_DB.Model(&exist).Updates(map[string]any{
+	// 旁路登记：部署实例留档为尽力而为，失败不影响部署结果返回
+	if exist, ierr := s.repo.FindAppInstanceByProjectName(s.dbh(), projectName); ierr == nil {
+		_ = s.repo.UpdateAppInstanceColumns(s.dbh(), exist, map[string]any{
 			"template_id": inst.TemplateID, "template_name": inst.TemplateName,
 			"endpoint_id": inst.EndpointID, "params": inst.Params, "deployed_at": now,
 		})
 	} else {
-		global.GVA_DB.Create(inst)
+		_ = s.repo.CreateAppInstance(s.dbh(), inst)
 	}
 	return proj, nil
 }
 
 // GetAppInstances 模板部署实例列表（联 compose 项目状态）
 func (s *ComposeService) GetAppInstances() ([]map[string]any, error) {
-	var list []model.DockerAppInstance
-	if err := global.GVA_DB.Order("id desc").Find(&list).Error; err != nil {
-		return nil, err
+	list, err := s.repo.AppInstanceList(s.dbh())
+	if err != nil {
+		return nil, errx.Wrap(ErrCodeCtStore, "查询应用实例列表失败", err)
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, it := range list {
-		var proj model.DockerComposeProject
 		row := map[string]any{
 			"ID": it.ID, "projectName": it.ProjectName, "templateId": it.TemplateID,
 			"templateName": it.TemplateName, "endpointId": it.EndpointID,
 			"params": it.Params, "createdBy": it.CreatedBy, "deployedAt": it.DeployedAt,
 			"composeStatus": "已删除",
 		}
-		if err := global.GVA_DB.Where("name = ?", it.ProjectName).First(&proj).Error; err == nil {
+		// 粗分支保持原样：任何读库错误都按项目已删除展示（既有问题，未改）
+		if proj, perr := s.repo.FindComposeProjectByName(s.dbh(), it.ProjectName); perr == nil {
 			row["composeStatus"] = proj.Status
 			row["composeProjectId"] = proj.ID
 		}
